@@ -1,0 +1,13 @@
+{
+  "name": "sweety",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Blood glucose tracker workspace",
+  "packageManager": "pnpm@10.17.0",
+  "scripts": {
+    "dev:backend": "pnpm --filter @sweety/backend dev",
+    "build:backend": "pnpm --filter @sweety/backend build",
+    "typecheck:backend": "pnpm --filter @sweety/backend typecheck",
+    "test:backend": "pnpm --filter @sweety/backend test"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "@sweety/frontend",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Frontend package placeholder for Sweety"
+}
