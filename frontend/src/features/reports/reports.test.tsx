@@ -297,4 +297,31 @@ describe("M4.3 Reports and Integration", () => {
     expect(await screen.findByText("3")).toBeInTheDocument();
     expect(screen.getByText("138.7")).toBeInTheDocument();
   });
+
+  it("fetches the unpaginated readings list for multi-day report trend charts even when more than 10 readings exist", async () => {
+    const fourteenReadings: Reading[] = Array.from({ length: 14 }, (_, i) =>
+      makeReading(
+        `r-oct-${i + 1}`,
+        `2026-10-${String(i + 1).padStart(2, "0")}`,
+        "Morning (fasting)",
+        100 + i
+      )
+    );
+
+    const { fetchMock } = renderReportsApp(
+      "/reports?type=month-to-date&date=2026-10-15",
+      fourteenReadings
+    );
+
+    expect(await screen.findByText("14")).toBeInTheDocument();
+    expect(await screen.findByText("106.5")).toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([url]) => url === "/api/readings")
+    ).toBe(true);
+    expect(
+      fetchMock.mock.calls.some(
+        ([url]) => typeof url === "string" && url.startsWith("/api/readings?")
+      )
+    ).toBe(false);
+  });
 });

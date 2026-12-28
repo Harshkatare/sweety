@@ -32,6 +32,18 @@ function renderAuthenticatedApp(initialPath = "/") {
           headers: { "content-type": "application/json" },
         });
       }
+      if (url.startsWith("/api/readings?")) {
+        return new Response(
+          JSON.stringify({
+            readings: [],
+            pagination: { page: 1, limit: 10, total: 0, totalPages: 0 },
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }
+        );
+      }
       if (url.startsWith("/api/reports/")) {
         const parsed = new URL(url, "http://localhost");
         const date = parsed.searchParams.get("date") ?? "2026-12-29";

@@ -30,6 +30,7 @@ import {
 export interface ReadingFormDialogProps {
   readonly isOpen: boolean;
   readonly onClose: () => void;
+  readonly onSaved?: () => void;
   readonly userId: string;
   readonly defaultDate: string;
   readonly defaultSlot?: ReadingSlot;
@@ -39,6 +40,7 @@ export interface ReadingFormDialogProps {
 export function ReadingFormDialog({
   isOpen,
   onClose,
+  onSaved,
   userId,
   defaultDate,
   defaultSlot = READING_SLOTS[0],
@@ -110,6 +112,7 @@ export function ReadingFormDialog({
       } else {
         await createMutation.mutateAsync(payload);
       }
+      onSaved?.();
       onClose();
     } catch (error) {
       const banner = applyFormSubmissionError(error, setError, [

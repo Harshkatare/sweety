@@ -1,10 +1,13 @@
 import { apiRequest } from "../../lib/api/client";
-import type {
-  CreateReadingInput,
-  Reading,
-  ReadingResponse,
-  ReadingsListResponse,
-  UpdateReadingInput,
+import {
+  DEFAULT_HISTORY_PAGE_SIZE,
+  type CreateReadingInput,
+  type PaginatedReadingsResponse,
+  type Reading,
+  type ReadingResponse,
+  type ReadingsHistoryQueryParams,
+  type ReadingsListResponse,
+  type UpdateReadingInput,
 } from "./readings.types";
 
 export { fetchDailyReport } from "../reports/reports.api";
@@ -15,6 +18,32 @@ export async function listReadings(signal?: AbortSignal): Promise<Reading[]> {
     ...(signal !== undefined ? { signal } : {}),
   });
   return response.readings;
+}
+
+export async function listReadingsPaginated(
+  params: ReadingsHistoryQueryParams,
+  signal?: AbortSignal
+): Promise<PaginatedReadingsResponse> {
+  const searchParams = new URLSearchParams();
+  searchParams.set("page", String(params.page));
+  searchParams.set(
+    "limit",
+    String(params.limit ?? DEFAULT_HISTORY_PAGE_SIZE)
+  );
+  if (params.date) {
+    searchParams.set("date", params.date);
+  }
+  if (params.slot) {
+    searchParams.set("slot", params.slot);
+  }
+
+  return apiRequest<PaginatedReadingsResponse>(
+    `/api/readings?${searchParams.toString()}`,
+    {
+      method: "GET",
+      ...(signal !== undefined ? { signal } : {}),
+    }
+  );
 }
 
 export async function getReadingById(

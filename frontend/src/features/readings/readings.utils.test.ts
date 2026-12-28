@@ -11,6 +11,13 @@ import {
   formatAverageMgDl,
   getChartPeriodRange,
 } from "./readings.chart";
+import {
+  buildPaginationItems,
+  buildReadingsHistorySearchParams,
+  getVisibleReadingRange,
+  parseReadingsHistorySearchParams,
+  resolvePostMutationPage,
+} from "./readings.history";
 import type { Reading } from "./readings.types";
 
 function makeReading(
@@ -93,5 +100,122 @@ describe("IST date and chart-period calculations", () => {
     expect(computePreviousDayDelta(120.3, 127.1)).toBe(-6.8);
     expect(computePreviousDayDelta(120.3, null)).toBeNull();
     expect(computePreviousDayDelta(null, 127.1)).toBeNull();
+  });
+});
+
+describe("reading history pagination utilities", () => {
+  it("parses and sanitizes search parameters with safe defaults", () => {
+    expect(
+      parseReadingsHistorySearchParams(
+        new URLSearchParams("page=3&date=2026-10-15&slot=After+lunch")
+      )
+    ).toEqual({
+      page: 3,
+      date: "2026-10-15",
+      slot: "After lunch",
+    });
+
+    expect(
+      parseReadingsHistorySearchParams(
+        new URLSearchParams("page=0&date=2026-02-29&slot=Before+bed")
+      )
+    ).toEqual({
+      page: 1,
+      date: "",
+      slot: "ALL",
+    });
+
+    expect(
+      parseReadingsHistorySearchParams(
+        new URLSearchParams("page=999999999999999&date=bad")
+      )
+    ).toEqual({
+      page: 1,
+      date: "",
+      slot: "ALL",
+    });
+  });
+
+  it("serializes history search parameters omitting defaults", () => {
+    expect(
+      buildReadingsHistorySearchParams({ page: 1, date: "", slot: "ALL" }).toString()
+    ).toBe("");
+    expect(
+      buildReadingsHistorySearchParams({
+        page: 2,
+        date: "2026-10-15",
+        slot: "After dinner",
+      }).toString()
+    ).toBe("page=2&date=2026-10-15&slot=After+dinner");
+  });
+
+  it("computes visible ranges and post-mutation target pages accurately", () => {
+    expect(getVisibleReadingRange(1, 10, 10, 23)).toEqual({
+      start: 1,
+      end: 10,
+    });
+    expect(getVisibleReadingRange(3, 10, 3, 23)).toEqual({
+      start: 21,
+      end: 23,
+    });
+    expect(getVisibleReadingRange(4, 10, 0, 23)).toEqual({
+      start: 0,
+      end: 0,
+    });
+
+    // Server metadata confirms page became invalid (total 20, totalPages 2) -> recover to page 2.
+    expect(
+      resolvePostMutationPage(3, { page: 3, limit: 10, total: 20, totalPages: 2 })
+    ).toBe(2);
+    // Server metadata confirms page 2 remains valid (e.g. concurrent insert kept total 11) -> stay on page 2.
+    expect(
+      resolvePostMutationPage(2, { page: 2, limit: 10, total: 11, totalPages: 2 })
+    ).toBe(2);
+    // Server metadata confirms zero matching records remain -> recover to page 1.
+    expect(
+      resolvePostMutationPage(2, { page: 2, limit: 10, total: 0, totalPages: 0 })
+    ).toBe(1);
+    // Valid page 1 stays on page 1.
+    expect(
+      resolvePostMutationPage(1, { page: 1, limit: 10, total: 5, totalPages: 1 })
+    ).toBe(1);
+  });
+
+  it("builds compact page number lists with ellipsis for large and out-of-range page counts", () => {
+    expect(buildPaginationItems(1, 0)).toEqual([]);
+    expect(buildPaginationItems(2, 5)).toEqual([1, 2, 3, 4, 5]);
+    expect(buildPaginationItems(1, 10)).toEqual([
+      1,
+      2,
+      3,
+      4,
+      "ellipsis",
+      10,
+    ]);
+    expect(buildPaginationItems(5, 10)).toEqual([
+      1,
+      "ellipsis",
+      4,
+      5,
+      6,
+      "ellipsis",
+      10,
+    ]);
+    expect(buildPaginationItems(10, 10)).toEqual([
+      1,
+      "ellipsis",
+      7,
+      8,
+      9,
+      10,
+    ]);
+    expect(buildPaginationItems(15, 10)).toEqual([
+      1,
+      "ellipsis",
+      7,
+      8,
+      9,
+      10,
+    ]);
   });
 });

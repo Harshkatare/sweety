@@ -1,18 +1,44 @@
-import { useMemo, useState } from "react";
-import { Loader2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
+import { useAuthenticatedShell } from "../components/layout/ShellContext";
 import { Alert } from "../components/ui/Alert";
 import { Button } from "../components/ui/Button";
+import type { PublicUser } from "../features/auth/auth.types";
 import { DeleteReadingDialog } from "../features/readings/DeleteReadingDialog";
 import { ReadingFormDialog } from "../features/readings/ReadingFormDialog";
-import { useReadingsListQuery } from "../features/readings/readings.hooks";
 import {
+  buildPaginationItems,
+  buildReadingsHistorySearchParams,
+  getVisibleReadingRange,
+  parseReadingsHistorySearchParams,
+  resolvePostMutationPage,
+  type ReadingsHistorySearchState,
+} from "../features/readings/readings.history";
+import { useReadingsHistoryQuery } from "../features/readings/readings.hooks";
+import {
+  DEFAULT_HISTORY_PAGE_SIZE,
   READING_SLOTS,
+  type PaginatedReadingsResponse,
   type Reading,
   type ReadingSlot,
 } from "../features/readings/readings.types";
-import { useAuthenticatedShell } from "../components/layout/ShellContext";
 import { isApiError, isNetworkError } from "../lib/api/errors";
-import { formatCalendarDate } from "../lib/date/ist";
+import { formatCalendarDate, isValidCalendarDate } from "../lib/date/ist";
+import { authKeys, privateKeys } from "../lib/query/client";
+import {
+  getSessionEpoch,
+  isSessionEpochCurrent,
+} from "../lib/query/sessionLifecycle";
 
 function describeQueryError(error: unknown): string {
   if (isNetworkError(error) || isApiError(error)) {
@@ -23,28 +49,155 @@ function describeQueryError(error: unknown): string {
 
 export function ReadingsPage() {
   const { user, todayIst } = useAuthenticatedShell();
-  const readingsQuery = useReadingsListQuery(user.id);
+  const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [slotFilter, setSlotFilter] = useState<"ALL" | ReadingSlot>("ALL");
-  const [dateFilter, setDateFilter] = useState("");
+  const {
+    page,
+    date: dateFilter,
+    slot: slotFilter,
+  } = useMemo(
+    () => parseReadingsHistorySearchParams(searchParams),
+    [searchParams]
+  );
+
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [editingReading, setEditingReading] = useState<Reading | undefined>();
   const [deletingReading, setDeletingReading] = useState<Reading | null>(null);
 
-  const readings = readingsQuery.data ?? [];
-  const hasFilters = slotFilter !== "ALL" || dateFilter.length > 0;
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
-  const filteredReadings = useMemo(() => {
-    return readings.filter((reading) => {
-      if (slotFilter !== "ALL" && reading.slot !== slotFilter) {
-        return false;
-      }
-      if (dateFilter.length > 0 && reading.date !== dateFilter) {
-        return false;
-      }
-      return true;
-    });
-  }, [readings, slotFilter, dateFilter]);
+  const viewStateKey = `${user.id}|${page}|${dateFilter}|${slotFilter}`;
+  const viewTokenRef = useRef({ key: viewStateKey, token: 0 });
+  if (viewTokenRef.current.key !== viewStateKey) {
+    viewTokenRef.current = {
+      key: viewStateKey,
+      token: viewTokenRef.current.token + 1,
+    };
+  }
+
+  useEffect(() => {
+    setIsAddOpen(false);
+    setEditingReading(undefined);
+    setDeletingReading(null);
+  }, [user.id]);
+
+  const updateHistoryParams = useCallback(
+    (nextState: ReadingsHistorySearchState, replace = false) => {
+      setSearchParams(buildReadingsHistorySearchParams(nextState), { replace });
+    },
+    [setSearchParams]
+  );
+
+  const goToPage = useCallback(
+    (nextPage: number, replace = false) => {
+      updateHistoryParams(
+        { page: Math.max(1, nextPage), date: dateFilter, slot: slotFilter },
+        replace
+      );
+    },
+    [updateHistoryParams, dateFilter, slotFilter]
+  );
+
+  const clearFilters = useCallback(() => {
+    updateHistoryParams({ page: 1, date: "", slot: "ALL" });
+  }, [updateHistoryParams]);
+
+  const historyParams = useMemo(
+    () => ({
+      page,
+      limit: DEFAULT_HISTORY_PAGE_SIZE,
+      ...(dateFilter.length > 0 ? { date: dateFilter } : {}),
+      ...(slotFilter !== "ALL" ? { slot: slotFilter } : {}),
+    }),
+    [page, dateFilter, slotFilter]
+  );
+
+  const historyQueryKey = useMemo(
+    () => privateKeys.readingsHistory(user.id, historyParams),
+    [user.id, historyParams]
+  );
+
+  const readingsQuery = useReadingsHistoryQuery(user.id, historyParams);
+
+  const originEpoch = getSessionEpoch(queryClient);
+  const originViewToken = viewTokenRef.current.token;
+
+  const recoverPageAfterMutation = useCallback(() => {
+    if (!isMountedRef.current) {
+      return;
+    }
+    if (viewTokenRef.current.token !== originViewToken) {
+      return;
+    }
+    if (!isSessionEpochCurrent(queryClient, originEpoch)) {
+      return;
+    }
+    const activeSessionUser = queryClient.getQueryData<PublicUser | null>(
+      authKeys.session()
+    );
+    if (activeSessionUser?.id !== user.id) {
+      return;
+    }
+
+    const queryState =
+      queryClient.getQueryState<PaginatedReadingsResponse>(historyQueryKey);
+    if (
+      !queryState ||
+      queryState.status !== "success" ||
+      queryState.error !== null ||
+      queryState.isInvalidated ||
+      queryState.fetchStatus !== "idle" ||
+      queryState.data === undefined
+    ) {
+      return;
+    }
+
+    const targetPage = resolvePostMutationPage(
+      page,
+      queryState.data.pagination
+    );
+    if (targetPage !== page) {
+      goToPage(targetPage, true);
+    }
+  }, [
+    queryClient,
+    originViewToken,
+    originEpoch,
+    user.id,
+    historyQueryKey,
+    page,
+    goToPage,
+  ]);
+
+  const readings = readingsQuery.data?.readings ?? [];
+  const pagination = readingsQuery.data?.pagination;
+  const total = pagination?.total ?? 0;
+  const totalPages = pagination?.totalPages ?? 0;
+  const limit = pagination?.limit ?? DEFAULT_HISTORY_PAGE_SIZE;
+  const hasFilters = slotFilter !== "ALL" || dateFilter.length > 0;
+  const isOutOfRangePage =
+    pagination !== undefined &&
+    readings.length === 0 &&
+    (total === 0 ? page > 1 : page > totalPages);
+
+  const visibleRange = useMemo(
+    () => getVisibleReadingRange(page, limit, readings.length, total),
+    [page, limit, readings.length, total]
+  );
+
+  const paginationItems = useMemo(
+    () => buildPaginationItems(page, totalPages),
+    [page, totalPages]
+  );
+
+  const totalLabel = total === 1 ? "1 reading" : `${total} readings`;
 
   return (
     <div className="space-y-5">
@@ -66,7 +219,16 @@ export function ReadingsPage() {
               type="date"
               max={todayIst}
               value={dateFilter}
-              onChange={(event) => setDateFilter(event.target.value)}
+              onChange={(event) => {
+                const nextDate = event.target.value;
+                if (nextDate === "" || isValidCalendarDate(nextDate)) {
+                  updateHistoryParams({
+                    page: 1,
+                    date: nextDate,
+                    slot: slotFilter,
+                  });
+                }
+              }}
               className="block w-full h-10 rounded-xl border border-border-strong bg-surface px-3 text-sm text-ink focus:border-brand focus:outline-2 focus:outline-brand/30"
             />
           </div>
@@ -81,9 +243,13 @@ export function ReadingsPage() {
             <select
               id="readings-slot-filter"
               value={slotFilter}
-              onChange={(event) =>
-                setSlotFilter(event.target.value as "ALL" | ReadingSlot)
-              }
+              onChange={(event) => {
+                updateHistoryParams({
+                  page: 1,
+                  date: dateFilter,
+                  slot: event.target.value as "ALL" | ReadingSlot,
+                });
+              }}
               className="block w-full h-10 rounded-xl border border-border-strong bg-surface px-3 text-sm text-ink focus:border-brand focus:outline-2 focus:outline-brand/30"
             >
               <option value="ALL">All slots</option>
@@ -98,14 +264,7 @@ export function ReadingsPage() {
 
         <div className="flex flex-wrap items-center gap-2.5">
           {hasFilters ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setSlotFilter("ALL");
-                setDateFilter("");
-              }}
-            >
+            <Button variant="secondary" size="sm" onClick={clearFilters}>
               Clear filters
             </Button>
           ) : null}
@@ -135,16 +294,55 @@ export function ReadingsPage() {
             title="Unable to load readings"
             message={describeQueryError(readingsQuery.error)}
           />
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => void readingsQuery.refetch()}
-          >
-            <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            <span>Retry</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void readingsQuery.refetch()}
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              <span>Retry</span>
+            </Button>
+            {page > 1 ? (
+              <Button variant="ghost" size="sm" onClick={() => goToPage(1)}>
+                Go to page 1
+              </Button>
+            ) : null}
+          </div>
         </div>
-      ) : readings.length === 0 ? (
+      ) : isOutOfRangePage ? (
+        <section className="rounded-2xl border border-border bg-surface p-8 text-center space-y-3">
+          <h2 className="font-heading text-lg font-semibold text-ink">
+            Page {page} has no readings
+          </h2>
+          <p className="text-sm text-ink-muted max-w-md mx-auto">
+            {total > 0
+              ? `Your matching history has ${totalPages} ${totalPages === 1 ? "page" : "pages"} (${totalLabel}).`
+              : hasFilters
+                ? "No readings match the selected filters."
+                : "You have not recorded any readings yet."}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => goToPage(totalPages > 0 ? totalPages : 1)}
+            >
+              Go to page {totalPages > 0 ? totalPages : 1}
+            </Button>
+            {totalPages > 1 ? (
+              <Button variant="ghost" size="sm" onClick={() => goToPage(1)}>
+                Go to page 1
+              </Button>
+            ) : null}
+            {total === 0 && hasFilters ? (
+              <Button variant="ghost" size="sm" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            ) : null}
+          </div>
+        </section>
+      ) : total === 0 && !hasFilters ? (
         <section className="rounded-2xl border border-border bg-surface p-8 sm:p-10 text-center space-y-3">
           <h2 className="font-heading text-xl font-semibold text-ink">
             No readings recorded yet
@@ -160,7 +358,7 @@ export function ReadingsPage() {
             </Button>
           </div>
         </section>
-      ) : filteredReadings.length === 0 ? (
+      ) : total === 0 ? (
         <section className="rounded-2xl border border-border bg-surface p-8 text-center space-y-3">
           <h2 className="font-heading text-lg font-semibold text-ink">
             No readings match the selected filters
@@ -169,14 +367,7 @@ export function ReadingsPage() {
             Clear your date or slot filter to view all recorded readings.
           </p>
           <div>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setSlotFilter("ALL");
-                setDateFilter("");
-              }}
-            >
+            <Button variant="secondary" size="sm" onClick={clearFilters}>
               Clear filters
             </Button>
           </div>
@@ -203,7 +394,7 @@ export function ReadingsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border text-sm">
-                {filteredReadings.map((reading) => (
+                {readings.map((reading) => (
                   <tr
                     key={reading.id}
                     className="hover:bg-canvas/70 transition-colors"
@@ -248,7 +439,7 @@ export function ReadingsPage() {
 
           {/* Mobile cards */}
           <ul className="md:hidden space-y-3" aria-label="Reading history">
-            {filteredReadings.map((reading) => (
+            {readings.map((reading) => (
               <li
                 key={reading.id}
                 className="rounded-2xl border border-border bg-surface p-4 space-y-3"
@@ -294,12 +485,90 @@ export function ReadingsPage() {
         </>
       )}
 
+      {/* Pagination summary and controls */}
+      {!readingsQuery.isPending && !readingsQuery.isError && total > 0 ? (
+        <nav
+          aria-label="Reading history pagination"
+          className="rounded-2xl border border-border bg-surface px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <p className="text-xs sm:text-sm text-ink-muted tabular-nums">
+            {readings.length > 0
+              ? `Showing ${visibleRange.start}–${visibleRange.end} of ${totalLabel}`
+              : `Showing 0 of ${totalLabel}`}{" "}
+            ·{" "}
+            <span className="font-medium text-ink">
+              Page {page} of {totalPages}
+            </span>
+          </p>
+
+          <div className="flex items-center justify-between sm:justify-end gap-1.5">
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-label="Previous page"
+              disabled={page <= 1}
+              onClick={() =>
+                goToPage(Math.max(1, Math.min(page - 1, totalPages || 1)))
+              }
+            >
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Previous</span>
+            </Button>
+
+            <div className="hidden sm:inline-flex items-center gap-1">
+              {paginationItems.map((item, index) =>
+                item === "ellipsis" ? (
+                  <span
+                    key={`ellipsis-${index}`}
+                    aria-hidden="true"
+                    className="px-2 text-sm text-ink-subtle select-none"
+                  >
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={item}
+                    type="button"
+                    aria-label={`Page ${item}`}
+                    aria-current={item === page ? "page" : undefined}
+                    onClick={() => goToPage(item)}
+                    className={`inline-flex h-9 min-w-9 items-center justify-center rounded-lg border px-2.5 text-sm tabular-nums transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand ${
+                      item === page
+                        ? "border-brand/40 bg-brand-soft text-brand-ink font-semibold"
+                        : "border-border bg-surface text-ink hover:bg-surface-muted font-medium"
+                    }`}
+                  >
+                    {item}
+                  </button>
+                )
+              )}
+            </div>
+
+            <span className="sm:hidden text-xs font-medium text-ink-muted tabular-nums px-2">
+              {page} / {totalPages}
+            </span>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-label="Next page"
+              disabled={page >= totalPages || totalPages === 0}
+              onClick={() => goToPage(page + 1)}
+            >
+              <span>Next</span>
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </nav>
+      ) : null}
+
       <ReadingFormDialog
         isOpen={isAddOpen || editingReading !== undefined}
         onClose={() => {
           setIsAddOpen(false);
           setEditingReading(undefined);
         }}
+        onSaved={recoverPageAfterMutation}
         userId={user.id}
         defaultDate={dateFilter.length > 0 ? dateFilter : todayIst}
         reading={editingReading}
@@ -309,6 +578,7 @@ export function ReadingsPage() {
         reading={deletingReading}
         userId={user.id}
         onClose={() => setDeletingReading(null)}
+        onDeleted={recoverPageAfterMutation}
       />
     </div>
   );

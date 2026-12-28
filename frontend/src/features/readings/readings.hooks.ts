@@ -17,12 +17,15 @@ import {
   deleteReading,
   getReadingById,
   listReadings,
+  listReadingsPaginated,
   updateReading,
 } from "./readings.api";
-import type {
-  CreateReadingInput,
-  Reading,
-  UpdateReadingInput,
+import {
+  DEFAULT_HISTORY_PAGE_SIZE,
+  type CreateReadingInput,
+  type Reading,
+  type ReadingsHistoryQueryParams,
+  type UpdateReadingInput,
 } from "./readings.types";
 
 export { useDailyReportQuery } from "../reports/reports.hooks";
@@ -49,21 +52,18 @@ export async function invalidateReadingCaches(
     readonly removeDetail?: boolean;
   } = {}
 ): Promise<void> {
-  const tasks: Promise<unknown>[] = [
-    queryClient.invalidateQueries({ queryKey: privateKeys.readings(userId) }),
-    queryClient.invalidateQueries({ queryKey: privateKeys.reports(userId) }),
-  ];
-
-  if (options.readingId) {
-    const detailKey = privateKeys.readingDetail(userId, options.readingId);
-    if (options.removeDetail) {
-      queryClient.removeQueries({ queryKey: detailKey });
-    } else {
-      tasks.push(queryClient.invalidateQueries({ queryKey: detailKey }));
-    }
+  if (options.readingId && options.removeDetail) {
+    // Remove deleted detail cache before invalidating the readings prefix so it is not refetched as a 404.
+    queryClient.removeQueries({
+      queryKey: privateKeys.readingDetail(userId, options.readingId),
+    });
   }
 
-  await Promise.all(tasks);
+  // privateKeys.readings(userId) matches the list, paginated history, and reading detail queries.
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: privateKeys.readings(userId) }),
+    queryClient.invalidateQueries({ queryKey: privateKeys.reports(userId) }),
+  ]);
 }
 
 export function useReadingsListQuery(userId: string) {
@@ -73,6 +73,27 @@ export function useReadingsListQuery(userId: string) {
     queryKey: privateKeys.readings(userId),
     queryFn: ({ signal }) =>
       runSessionScopedQuery(queryClient, () => listReadings(signal)),
+  });
+}
+
+export function useReadingsHistoryQuery(
+  userId: string,
+  params: ReadingsHistoryQueryParams
+) {
+  const queryClient = useQueryClient();
+  const normalizedParams = {
+    page: params.page,
+    limit: params.limit ?? DEFAULT_HISTORY_PAGE_SIZE,
+    ...(params.date ? { date: params.date } : {}),
+    ...(params.slot ? { slot: params.slot } : {}),
+  };
+
+  return useQuery({
+    queryKey: privateKeys.readingsHistory(userId, normalizedParams),
+    queryFn: ({ signal }) =>
+      runSessionScopedQuery(queryClient, () =>
+        listReadingsPaginated(normalizedParams, signal)
+      ),
   });
 }
 

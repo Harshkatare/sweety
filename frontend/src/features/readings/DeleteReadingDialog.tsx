@@ -11,12 +11,14 @@ export interface DeleteReadingDialogProps {
   readonly reading: Reading | null;
   readonly userId: string;
   readonly onClose: () => void;
+  readonly onDeleted?: () => void;
 }
 
 export function DeleteReadingDialog({
   reading,
   userId,
   onClose,
+  onDeleted,
 }: DeleteReadingDialogProps) {
   const deleteMutation = useDeleteReadingMutation(userId);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -33,6 +35,7 @@ export function DeleteReadingDialog({
     setErrorMessage(null);
     try {
       await deleteMutation.mutateAsync(reading.id);
+      onDeleted?.();
       onClose();
     } catch (error) {
       if (isNetworkError(error) || isApiError(error)) {

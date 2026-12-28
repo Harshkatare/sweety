@@ -5,7 +5,7 @@ Personal blood glucose diary and reporting web application built with TypeScript
 ## Implemented Capabilities
 
 - **Cookie-based authentication**: Registration, login, logout, session restore via `/api/auth/me`, cross-tab session synchronization, per-IP/per-account rate limiting, and origin validation for state-changing requests.
-- **Glucose reading management**: Create, list, inspect, update, and delete readings using whole-number `mg/dL` values (`40`–`600`) across four chronological slots (`Morning (fasting)`, `After breakfast`, `After lunch`, `After dinner`).
+- **Glucose reading management**: Create, list, inspect, update, and delete readings using whole-number `mg/dL` values (`40`–`600`) across four chronological slots (`Morning (fasting)`, `After breakfast`, `After lunch`, `After dinner`), with server-side paginated history (10 per page by default) and `date`/`slot` filtering.
 - **Validation and invariants**: Enforces required glucose values, integer range `40`–`600`, one reading per slot per user per day, maximum four readings per user per day, and no future dates in `Asia/Kolkata` (IST). Both application schemas and PostgreSQL constraints enforce ownership and uniqueness.
 - **Overview dashboard and trends**: Daily summary cards (average, highest, lowest, reading count), interactive daily slot panel, reading create/edit/delete dialogs, quick-report links, and a Recharts trend view across `Today` (or selected day), `7 Days`, and `This Month`.
 - **Reporting**:
@@ -206,7 +206,7 @@ All `/api/*` routes set `Cache-Control: no-store`. Authenticated endpoints read 
 - `POST /api/auth/logout` — Clear session cookie (`204`)
 - `GET /api/auth/me` — Return authenticated user profile (`200`)
 - `POST /api/readings` — Create reading for date, slot, and integer `glucoseValue` (`201`)
-- `GET /api/readings` — List authenticated user's readings ordered by date descending, slot ascending (`200`)
+- `GET /api/readings` — List authenticated user's readings ordered by date descending, slot ascending (`200`). Supports optional `date=YYYY-MM-DD` and `slot` filters. When `page` and `limit` are omitted, returns `{ readings }` (used by overview and report trend charts). When `page` and/or `limit` are provided (`page >= 1` default `1`, `1 <= limit <= 100` default `10`), returns `{ readings, pagination: { page, limit, total, totalPages } }` using PostgreSQL `LIMIT`/`OFFSET` inside a read-only `REPEATABLE READ` snapshot.
 - `GET /api/readings/:id` — Fetch single owned reading (`200` / `404`)
 - `PATCH /api/readings/:id` — Update owned reading `date`, `slot`, or `glucoseValue` (`200`)
 - `DELETE /api/readings/:id` — Delete owned reading (`204`)
@@ -222,12 +222,11 @@ All `/api/*` routes set `Cache-Control: no-store`. Authenticated endpoints read 
 - **No medical classification**: The `40`–`600 mg/dL` validation rule checks numeric input bounds only; the application does not classify readings or provide clinical recommendations.
 - **Stateless JWT sessions**: Session tokens last 24 hours; logout clears the browser cookie, and cross-tab sync reconciles cookie changes across open tabs, without server-side refresh-token rotation or revocation lists.
 - **Single-instance rate limiting**: Auth throttling (`express-rate-limit`) uses an in-memory store local to the backend process.
-- **Unpaginated history list**: `GET /api/readings` returns the user's readings without server-side pagination.
+- **Unpaginated trend chart queries**: Reading History uses server-side pagination (`page` / `limit`), while Overview and Reports trend charts still call unpaginated `GET /api/readings` so multi-day charts plot the full period rather than one history page.
 - **Browser vs. `curl` with `Secure` cookies over `http://localhost`**: In full-stack Docker Compose (`NODE_ENV=production`), `sweety_session` sets `Secure`. Modern browsers treat `http://localhost` as a trustworthy origin and retain the cookie, while plain HTTP clients like `curl` omit `Secure` cookies unless routed through HTTPS.
 
 ### Potential Future Improvements
 
-- Add server-side pagination to `GET /api/readings` and the Reading History view.
 - Add configurable user timezone support or exact reading timestamps.
 - Back rate limiting with a shared store (e.g., Redis) for multi-instance deployments.
 - Add optional live deployment configuration and demonstration screenshots/recording.

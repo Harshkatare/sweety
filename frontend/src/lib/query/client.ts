@@ -5,6 +5,13 @@ export const authKeys = {
   session: () => ["auth", "session"] as const,
 };
 
+export interface ReadingsHistoryKeyParams {
+  readonly page: number;
+  readonly limit: number;
+  readonly date?: string;
+  readonly slot?: string;
+}
+
 /**
  * Root key prefix for all user-scoped private domain data, partitioned by userId.
  */
@@ -12,6 +19,10 @@ export const privateKeys = {
   all: ["private"] as const,
   user: (userId: string) => ["private", userId] as const,
   readings: (userId: string) => ["private", userId, "readings"] as const,
+  readingsHistory: (userId: string, params?: ReadingsHistoryKeyParams) =>
+    params
+      ? (["private", userId, "readings", "history", params] as const)
+      : (["private", userId, "readings", "history"] as const),
   readingDetail: (userId: string, readingId: string) =>
     ["private", userId, "readings", "detail", readingId] as const,
   reports: (userId: string) => ["private", userId, "reports"] as const,
