@@ -73,6 +73,35 @@ describe("database foundation", () => {
     );
   });
 
+  it("shares consistent rejection across concurrent and subsequent close calls", async () => {
+    const fakePool = new FakePool();
+    const closeError = new Error("pool shutdown failure");
+    let rejectEnd!: (reason: Error) => void;
+    fakePool.end = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectEnd = reject;
+        })
+    );
+
+    const client = createDatabase("postgresql://user:pass@127.0.0.1:5433/sweety_test", {
+      poolFactory: () => fakePool as unknown as Pool,
+    });
+
+    const firstClose = client.close();
+    const concurrentClose = client.close();
+    rejectEnd(closeError);
+
+    await expect(firstClose).rejects.toThrow("pool shutdown failure");
+    await expect(concurrentClose).rejects.toThrow("pool shutdown failure");
+    await expect(client.close()).rejects.toThrow("pool shutdown failure");
+
+    expect(fakePool.end).toHaveBeenCalledTimes(1);
+    await expect(client.verifyConnection()).rejects.toThrow(
+      "Database pool has already been closed."
+    );
+  });
+
   it("forwards pool error events to onPoolError", () => {
     const fakePool = new FakePool();
     const onPoolError = vi.fn();

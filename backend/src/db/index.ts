@@ -66,12 +66,19 @@ export function createDatabase(
   }
 
   function close(): Promise<void> {
-    if (state === "closed") {
-      return Promise.resolve();
-    }
     if (!closingPromise) {
       state = "closing";
-      closingPromise = pool.end().then(
+      let endPromise: Promise<void>;
+      try {
+        endPromise = pool.end();
+      } catch (error: unknown) {
+        state = "closed";
+        closingPromise = Promise.reject(error);
+        return closingPromise;
+      }
+
+      // Share the settled promise so concurrent and later close calls fail or resolve identically.
+      closingPromise = endPromise.then(
         () => {
           state = "closed";
         },
