@@ -4,9 +4,11 @@ import { fileURLToPath } from "node:url";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import type { Pool } from "pg";
 import {
+  DESIGNATED_TEST_DB_HOST,
+  DESIGNATED_TEST_DB_PORT,
   REQUIRED_TEST_DB_NAME,
-  extractPostgresDatabaseName,
   loadRootEnv,
+  validateTestDatabaseTarget,
 } from "../../src/config/env.js";
 import {
   createDatabase,
@@ -20,8 +22,8 @@ import {
   type UserRow,
 } from "../../src/db/index.js";
 
-export const DESIGNATED_TEST_HOST = "127.0.0.1";
-export const DESIGNATED_TEST_PORT = "5433";
+export const DESIGNATED_TEST_HOST = DESIGNATED_TEST_DB_HOST;
+export const DESIGNATED_TEST_PORT = String(DESIGNATED_TEST_DB_PORT);
 export const MIGRATIONS_FOLDER = fileURLToPath(
   new URL("../../drizzle", import.meta.url)
 );
@@ -49,46 +51,15 @@ export function validateTestDatabaseEnv(
     );
   }
 
-  const testDatabaseUrl = rawEnv.TEST_DATABASE_URL?.trim();
-  if (!testDatabaseUrl) {
-    throw new Error(
-      "TEST_DATABASE_URL is required in test mode and does not fall back to DATABASE_URL."
-    );
+  const check = validateTestDatabaseTarget(
+    rawEnv.TEST_DATABASE_URL,
+    rawEnv.DATABASE_URL
+  );
+  if (!check.ok) {
+    throw new Error(`${check.message}.`);
   }
 
-  const databaseUrl = rawEnv.DATABASE_URL?.trim();
-  if (databaseUrl && testDatabaseUrl === databaseUrl) {
-    throw new Error("TEST_DATABASE_URL must not match DATABASE_URL.");
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(testDatabaseUrl);
-  } catch {
-    throw new Error("TEST_DATABASE_URL must be a valid PostgreSQL connection URL.");
-  }
-
-  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
-    throw new Error("TEST_DATABASE_URL must use the postgres:// or postgresql:// scheme.");
-  }
-
-  if (
-    parsed.hostname !== DESIGNATED_TEST_HOST ||
-    parsed.port !== DESIGNATED_TEST_PORT
-  ) {
-    throw new Error(
-      `TEST_DATABASE_URL must target the designated local PostgreSQL instance (${DESIGNATED_TEST_HOST}:${DESIGNATED_TEST_PORT}).`
-    );
-  }
-
-  const dbName = extractPostgresDatabaseName(testDatabaseUrl);
-  if (dbName !== REQUIRED_TEST_DB_NAME) {
-    throw new Error(
-      `TEST_DATABASE_URL database name must be "${REQUIRED_TEST_DB_NAME}".`
-    );
-  }
-
-  return testDatabaseUrl;
+  return check.databaseUrl;
 }
 
 /**

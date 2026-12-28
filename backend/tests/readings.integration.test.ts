@@ -217,6 +217,7 @@ describe("M2 readings CRUD integration tests", () => {
         });
 
       expect(createRes.status).toBe(201);
+      expect(createRes.headers["cache-control"]).toBe("no-store");
       const created = createRes.body.reading;
       expect(created).toEqual({
         id: expect.stringMatching(UUID_PATTERN),
@@ -232,12 +233,14 @@ describe("M2 readings CRUD integration tests", () => {
         .get("/api/readings")
         .set("Cookie", user.cookie);
       expect(listRes.status).toBe(200);
+      expect(listRes.headers["cache-control"]).toBe("no-store");
       expect(listRes.body.readings).toEqual([created]);
 
       const getRes = await request(app)
         .get(`/api/readings/${created.id}`)
         .set("Cookie", user.cookie);
       expect(getRes.status).toBe(200);
+      expect(getRes.headers["cache-control"]).toBe("no-store");
       expect(getRes.body.reading).toEqual(created);
 
       // Ensure a measurable tick on PostgreSQL's transaction clock before updating.
@@ -249,6 +252,7 @@ describe("M2 readings CRUD integration tests", () => {
         .send({ glucoseValue: 108 });
 
       expect(patchRes.status).toBe(200);
+      expect(patchRes.headers["cache-control"]).toBe("no-store");
       expect(patchRes.body.reading).toMatchObject({
         id: created.id,
         userId: user.id,
@@ -266,6 +270,7 @@ describe("M2 readings CRUD integration tests", () => {
         .set("Origin", ALLOWED_ORIGIN)
         .set("Cookie", user.cookie);
       expect(deleteRes.status).toBe(204);
+      expect(deleteRes.headers["cache-control"]).toBe("no-store");
       expect(deleteRes.text).toBe("");
 
       const repeatDeleteRes = await request(app)
@@ -366,6 +371,38 @@ describe("M2 readings CRUD integration tests", () => {
         .set("Cookie", user.cookie);
       expect(getMissing.status).toBe(404);
       expect(getMissing.body.error.code).toBe("READING_NOT_FOUND");
+    });
+
+    it("maps malformed percent-encoded reading paths to controlled 400 responses without echoing raw input", async () => {
+      const app = buildApp();
+      const user = await registerUser(app, "malformed-url@example.com");
+
+      for (const badSegment of ["%E0%A4%A", "%ZZ", "%"]) {
+        for (const method of ["get", "patch", "delete"] as const) {
+          const req = request(app)[method](`/api/readings/${badSegment}`).set(
+            "Cookie",
+            user.cookie
+          );
+          if (method !== "get") {
+            req.set("Origin", ALLOWED_ORIGIN);
+          }
+          if (method === "patch") {
+            req.send({ glucoseValue: 110 });
+          }
+
+          const res = await req;
+          expect(res.status).toBe(400);
+          expect(res.headers["cache-control"]).toBe("no-store");
+          expect(res.body).toEqual({
+            error: {
+              code: "INVALID_URL",
+              message: "Request URL contains malformed percent-encoding.",
+              requestId: res.headers["x-request-id"],
+            },
+          });
+          expect(res.text).not.toContain(badSegment);
+        }
+      }
     });
   });
 

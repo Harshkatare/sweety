@@ -126,11 +126,12 @@ describe("express application foundation", () => {
   });
 
   describe("404 and request parsing errors", () => {
-    it("returns structured 404 for unknown routes", async () => {
+    it("returns structured 404 for unknown routes and applies Cache-Control: no-store under /api", async () => {
       const app = buildTestApp();
       const response = await request(app).get("/api/does-not-exist");
 
       expect(response.status).toBe(404);
+      expect(response.headers["cache-control"]).toBe("no-store");
       expect(response.body).toEqual({
         error: {
           code: "NOT_FOUND",
@@ -293,6 +294,12 @@ describe("express application foundation", () => {
       app.get("/zod-error", () => {
         z.object({ glucoseValue: z.number().int() }).parse({ glucoseValue: "bad" });
       });
+      app.get("/items/:id", (req, res) => {
+        res.status(200).json({ id: req.params.id });
+      });
+      app.get("/uri-error", () => {
+        throw new URIError("SENTINEL_INTERNAL_URI_ERR");
+      });
       app.get("/unexpected-error", () => {
         const err = new Error(
           "SENTINEL_UNEXPECTED_MSG postgresql://sweety:SENTINEL_500_SECRET@127.0.0.1:5433/sweety"
@@ -323,6 +330,36 @@ describe("express application foundation", () => {
       expect(response.status).toBe(400);
       expect(response.body.error.code).toBe("VALIDATION_ERROR");
       expect(response.body.error.field).toBe("glucoseValue");
+    });
+
+    it("maps status-400 router URIError to 400 INVALID_URL without echoing malformed input", async () => {
+      const response = await request(buildErrorTestApp()).get("/items/%E0%A4%A");
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({
+        error: {
+          code: "INVALID_URL",
+          message: "Request URL contains malformed percent-encoding.",
+        },
+      });
+      expect(response.text).not.toContain("%E0%A4%A");
+      expect(response.text).not.toContain("decode param");
+    });
+
+    it("keeps unrelated URIError failures as 500 INTERNAL_ERROR without leaking error messages", async () => {
+      const { stream, readRecords } = createMemoryLogStream();
+      const response = await request(buildErrorTestApp(stream)).get("/uri-error");
+
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({
+        error: {
+          code: "INTERNAL_ERROR",
+          message: "An unexpected internal error occurred.",
+          requestId: response.headers["x-request-id"],
+        },
+      });
+
+      const records = readRecords();
+      expect(JSON.stringify(records)).not.toContain("SENTINEL_INTERNAL_URI_ERR");
     });
 
     it("masks unexpected 500 responses and logs only allowlisted error diagnostics", async () => {

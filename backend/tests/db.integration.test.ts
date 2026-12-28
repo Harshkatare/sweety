@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
-import type { Pool, PoolClient } from "pg";
+import { Client, type Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadRootEnv } from "../src/config/env.js";
+import { REQUIRED_TEST_DB_NAME } from "../src/config/env.js";
 import {
   GLUCOSE_MAX_VALUE,
   GLUCOSE_MIN_VALUE,
   READING_SLOTS,
-  createDatabase,
   readings,
   users,
 } from "../src/db/index.js";
@@ -93,7 +92,95 @@ describe("test database isolation and cleanup safeguards", () => {
     ).toBe(VALID_TEST_URL);
   });
 
+  it("rejects query parameter and fragment overrides on TEST_DATABASE_URL before connecting", () => {
+    const queryOverrideUrls = [
+      `${VALID_TEST_URL}?host=evil.example`,
+      `${VALID_TEST_URL}?host=/var/run/postgresql`,
+      `${VALID_TEST_URL}?hostaddr=192.0.2.1`,
+      `${VALID_TEST_URL}?port=5432`,
+      `${VALID_TEST_URL}?dbname=sweety`,
+      `${VALID_TEST_URL}?database=sweety`,
+      `${VALID_TEST_URL}?host=127.0.0.1&port=5432&dbname=sweety`,
+      `${VALID_TEST_URL}?sslmode=disable`,
+      `${VALID_TEST_URL}?options=-c%20statement_timeout%3D1`,
+      `${VALID_TEST_URL}?`,
+      `${VALID_TEST_URL}#fragment`,
+    ];
+
+    for (const url of queryOverrideUrls) {
+      expect(() =>
+        validateTestDatabaseEnv({
+          NODE_ENV: "test",
+          TEST_DATABASE_URL: url,
+        })
+      ).toThrow(/query parameters or fragments/);
+    }
+  });
+
+  it("enforces pg driver effective target agreement across validateTestDatabaseEnv, createTestDatabase, and resetTestDatabase without connecting", async () => {
+    const validPercentEncodedUrl =
+      "postgresql://sweety:my%20pass@127.0.0.1:5433/%73weety%5Ftest";
+    expect(
+      validateTestDatabaseEnv({
+        NODE_ENV: "test",
+        TEST_DATABASE_URL: validPercentEncodedUrl,
+      })
+    ).toBe(validPercentEncodedUrl);
+
+    const parserDisagreementUrl =
+      "postgresql://sweety:my pass@127.0.0.1:5433/%73weety%5Ftest";
+    expect(new Client({ connectionString: parserDisagreementUrl }).database).toBe(
+      "sweety%5Ftest"
+    );
+
+    for (const invalidTarget of [
+      parserDisagreementUrl,
+      "postgresql://sweety:pass@127.0.0.1/sweety_test",
+      "postgresql://sweety:pass@127.0.0.1:/sweety_test",
+      "postgresql://sweety:pass@[::1]:5433/sweety_test",
+      "postgresql://sweety:pass@127.0.0.1:5433/sweety_test%20",
+    ]) {
+      expect(() =>
+        validateTestDatabaseEnv({
+          NODE_ENV: "test",
+          TEST_DATABASE_URL: invalidTarget,
+        })
+      ).toThrow();
+    }
+
+    const spyPool = {
+      connect: vi.fn(),
+    } as unknown as Pool;
+
+    await expect(
+      resetTestDatabase(spyPool, {
+        NODE_ENV: "test",
+        TEST_DATABASE_URL: parserDisagreementUrl,
+      })
+    ).rejects.toThrow(/sweety_test/);
+    expect(spyPool.connect).not.toHaveBeenCalled();
+
+    await expect(
+      createTestDatabase({
+        NODE_ENV: "test",
+        TEST_DATABASE_URL: parserDisagreementUrl,
+      })
+    ).rejects.toThrow(/sweety_test/);
+  });
+
   it("refuses cleanup when connected database is not sweety_test and runs cleanup on the verified connection", async () => {
+    await expect(
+      verifyConnectedTestDatabase({
+        query: vi.fn(async () => ({ rows: [{ database_name: "sweety" }] })),
+      })
+    ).rejects.toThrow(/connected database is "sweety", expected "sweety_test"/);
+
+    await expect(
+      verifyConnectedTestDatabase({
+        query: vi.fn(async () => ({ rows: [] })),
+      })
+    ).rejects.toThrow(/connected database is "undefined", expected "sweety_test"/);
+
     const devClientQueries: string[] = [];
     const devRelease = vi.fn();
     const devPool = {
@@ -146,25 +233,19 @@ describe("test database isolation and cleanup safeguards", () => {
     expect(testRelease).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects non-test connected PostgreSQL database on real connection identity check", async () => {
-    loadRootEnv();
-    const devUrl = process.env.DATABASE_URL;
-    if (!devUrl) {
-      return;
-    }
-
-    const devClient = createDatabase(devUrl);
+  it("verifies connected database identity against the designated sweety_test database", async () => {
+    const client = await createTestDatabase();
     try {
-      const conn = await devClient.pool.connect();
+      const conn = await client.pool.connect();
       try {
-        await expect(verifyConnectedTestDatabase(conn)).rejects.toThrow(
-          /expected "sweety_test"/
+        await expect(verifyConnectedTestDatabase(conn)).resolves.toBe(
+          REQUIRED_TEST_DB_NAME
         );
       } finally {
         conn.release();
       }
     } finally {
-      await devClient.close();
+      await client.close();
     }
   });
 });

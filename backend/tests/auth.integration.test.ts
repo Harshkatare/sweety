@@ -147,6 +147,7 @@ describe("M1 authentication integration tests", () => {
         });
 
       expect(res.status).toBe(201);
+      expect(res.headers["cache-control"]).toBe("no-store");
       expect(res.body.user).toEqual({
         id: expect.any(String),
         name: "Aarav.Patel",
@@ -499,6 +500,7 @@ describe("M1 authentication integration tests", () => {
 
       const unauthBefore = await agent.get("/api/auth/me");
       expect(unauthBefore.status).toBe(401);
+      expect(unauthBefore.headers["cache-control"]).toBe("no-store");
 
       const loginRes = await agent
         .post("/api/auth/login")
@@ -508,18 +510,21 @@ describe("M1 authentication integration tests", () => {
           password,
         });
       expect(loginRes.status).toBe(200);
+      expect(loginRes.headers["cache-control"]).toBe("no-store");
       assertValidSessionCookie(loginRes.headers["set-cookie"], {
         isProduction: false,
       });
 
       const meWhileLoggedIn = await agent.get("/api/auth/me");
       expect(meWhileLoggedIn.status).toBe(200);
+      expect(meWhileLoggedIn.headers["cache-control"]).toBe("no-store");
       expect(meWhileLoggedIn.body.user.email).toBe("rohan@example.com");
 
       const logoutRes = await agent
         .post("/api/auth/logout")
         .set("Origin", ALLOWED_ORIGIN);
       expect(logoutRes.status).toBe(204);
+      expect(logoutRes.headers["cache-control"]).toBe("no-store");
       expect(logoutRes.text).toBe("");
       assertClearedSessionCookie(logoutRes.headers["set-cookie"], {
         isProduction: false,

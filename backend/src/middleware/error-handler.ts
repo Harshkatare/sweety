@@ -45,6 +45,14 @@ function isMalformedJsonError(error: unknown): boolean {
   return record.type === "entity.parse.failed" || record.status === 400;
 }
 
+function isMalformedUrlError(error: unknown): boolean {
+  if (!(error instanceof URIError)) {
+    return false;
+  }
+  const record = error as URIError & { status?: unknown; statusCode?: unknown };
+  return record.status === 400 || record.statusCode === 400;
+}
+
 function isPayloadTooLargeError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) {
     return false;
@@ -95,6 +103,19 @@ export function errorHandler(
         buildErrorBody(
           "INVALID_JSON",
           "Request body contains malformed JSON.",
+          requestId
+        )
+      );
+    return;
+  }
+
+  if (isMalformedUrlError(err)) {
+    res
+      .status(400)
+      .json(
+        buildErrorBody(
+          "INVALID_URL",
+          "Request URL contains malformed percent-encoding.",
           requestId
         )
       );

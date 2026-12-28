@@ -360,6 +360,7 @@ describe("M3 reports integration tests", () => {
         .get("/api/reports/daily?date=2026-10-15")
         .set("Cookie", userA.cookie);
       expect(dailyRes.status).toBe(200);
+      expect(dailyRes.headers["cache-control"]).toBe("no-store");
       expect(dailyRes.body.report).toEqual({
         type: "daily",
         selectedDate: "2026-10-15",
@@ -377,6 +378,7 @@ describe("M3 reports integration tests", () => {
         .get("/api/reports/month-to-date?date=2026-10-15")
         .set("Cookie", userA.cookie);
       expect(mtdRes.status).toBe(200);
+      expect(mtdRes.headers["cache-control"]).toBe("no-store");
       expect(mtdRes.body.report).toEqual({
         type: "month-to-date",
         selectedDate: "2026-10-15",
@@ -393,6 +395,7 @@ describe("M3 reports integration tests", () => {
         .get("/api/reports/previous-month?date=2026-10-15")
         .set("Cookie", userA.cookie);
       expect(prevMonthRes.status).toBe(200);
+      expect(prevMonthRes.headers["cache-control"]).toBe("no-store");
       expect(prevMonthRes.body.report).toEqual({
         type: "previous-month",
         selectedDate: "2026-10-15",

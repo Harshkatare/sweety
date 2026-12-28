@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import { Client } from "pg";
 import { z } from "zod";
 import { fileURLToPath } from "node:url";
 
@@ -7,6 +8,8 @@ export const ROOT_ENV_PATH = fileURLToPath(
 );
 
 export const REQUIRED_TEST_DB_NAME = "sweety_test";
+export const DESIGNATED_TEST_DB_HOST = "127.0.0.1";
+export const DESIGNATED_TEST_DB_PORT = 5433;
 
 const LOG_LEVELS = [
   "fatal",
@@ -187,47 +190,136 @@ type DatabaseUrlCheck =
       message: string;
     };
 
+export type TestDatabaseTargetResult =
+  | { ok: true; databaseUrl: string }
+  | { ok: false; message: string };
+
+/**
+ * Validates that a test database URL targets the fixed local sweety_test instance
+ * and agrees with the installed PostgreSQL driver's effective host, port, and database.
+ */
+export function validateTestDatabaseTarget(
+  testDatabaseUrl: string | undefined,
+  databaseUrl?: string | undefined
+): TestDatabaseTargetResult {
+  const trimmedTestUrl = testDatabaseUrl?.trim();
+  if (!trimmedTestUrl) {
+    return {
+      ok: false,
+      message:
+        "TEST_DATABASE_URL is required in test mode and never falls back to DATABASE_URL",
+    };
+  }
+
+  const trimmedDbUrl = databaseUrl?.trim();
+  if (trimmedDbUrl && trimmedTestUrl === trimmedDbUrl) {
+    return {
+      ok: false,
+      message: "TEST_DATABASE_URL must not match DATABASE_URL",
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmedTestUrl);
+  } catch {
+    return {
+      ok: false,
+      message: "TEST_DATABASE_URL must be a valid PostgreSQL connection URL",
+    };
+  }
+
+  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+    return {
+      ok: false,
+      message: "TEST_DATABASE_URL must use the postgres:// or postgresql:// scheme",
+    };
+  }
+
+  if (
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
+    trimmedTestUrl.includes("?") ||
+    trimmedTestUrl.includes("#")
+  ) {
+    return {
+      ok: false,
+      message: "TEST_DATABASE_URL must not include query parameters or fragments",
+    };
+  }
+
+  if (
+    parsed.hostname !== DESIGNATED_TEST_DB_HOST ||
+    parsed.port !== String(DESIGNATED_TEST_DB_PORT)
+  ) {
+    return {
+      ok: false,
+      message: `TEST_DATABASE_URL must target the designated local PostgreSQL instance (${DESIGNATED_TEST_DB_HOST}:${DESIGNATED_TEST_DB_PORT})`,
+    };
+  }
+
+  const testDbName = extractPostgresDatabaseName(trimmedTestUrl);
+  if (testDbName === null) {
+    return {
+      ok: false,
+      message: "Must be a valid PostgreSQL connection URL including a single database name",
+    };
+  }
+
+  if (testDbName !== REQUIRED_TEST_DB_NAME) {
+    return {
+      ok: false,
+      message: `TEST_DATABASE_URL database name must be exactly "${REQUIRED_TEST_DB_NAME}"`,
+    };
+  }
+
+  // Verify the installed pg driver's effective connection parameters without opening a socket.
+  let driverClient: Client;
+  try {
+    driverClient = new Client({ connectionString: trimmedTestUrl });
+  } catch {
+    return {
+      ok: false,
+      message: "TEST_DATABASE_URL could not be parsed by the PostgreSQL driver",
+    };
+  }
+
+  if (
+    driverClient.host !== DESIGNATED_TEST_DB_HOST ||
+    driverClient.port !== DESIGNATED_TEST_DB_PORT
+  ) {
+    return {
+      ok: false,
+      message: `TEST_DATABASE_URL driver target must resolve to ${DESIGNATED_TEST_DB_HOST}:${DESIGNATED_TEST_DB_PORT}`,
+    };
+  }
+
+  if (driverClient.database !== REQUIRED_TEST_DB_NAME) {
+    return {
+      ok: false,
+      message: `TEST_DATABASE_URL driver database must resolve to "${REQUIRED_TEST_DB_NAME}"`,
+    };
+  }
+
+  return { ok: true, databaseUrl: trimmedTestUrl };
+}
+
 function checkDatabaseUrls(
   nodeEnv: NodeEnv,
   databaseUrl: string | undefined,
   testDatabaseUrl: string | undefined
 ): DatabaseUrlCheck {
   if (nodeEnv === "test") {
-    if (!testDatabaseUrl) {
+    const testTarget = validateTestDatabaseTarget(testDatabaseUrl, databaseUrl);
+    if (!testTarget.ok) {
       return {
         ok: false,
         path: "TEST_DATABASE_URL",
-        message:
-          "TEST_DATABASE_URL is required when NODE_ENV=test and never falls back to DATABASE_URL",
+        message: testTarget.message,
       };
     }
 
-    const testDbName = extractPostgresDatabaseName(testDatabaseUrl);
-    if (testDbName === null) {
-      return {
-        ok: false,
-        path: "TEST_DATABASE_URL",
-        message: "Must be a valid PostgreSQL connection URL including a single database name",
-      };
-    }
-
-    if (testDbName !== REQUIRED_TEST_DB_NAME) {
-      return {
-        ok: false,
-        path: "TEST_DATABASE_URL",
-        message: `Test database name must be exactly "${REQUIRED_TEST_DB_NAME}"`,
-      };
-    }
-
-    if (databaseUrl && testDatabaseUrl === databaseUrl) {
-      return {
-        ok: false,
-        path: "TEST_DATABASE_URL",
-        message: "TEST_DATABASE_URL must not match DATABASE_URL",
-      };
-    }
-
-    return { ok: true, databaseUrl: testDatabaseUrl };
+    return { ok: true, databaseUrl: testTarget.databaseUrl };
   }
 
   if (!databaseUrl) {

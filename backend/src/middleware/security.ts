@@ -166,3 +166,15 @@ export function requireJsonContentType(
 
   next();
 }
+
+/**
+ * Prevents browsers and intermediary caches from storing API responses.
+ */
+export function disableApiResponseCaching(
+  _req: Request,
+  res: Response,
+  next: NextFunction
+): void {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+}

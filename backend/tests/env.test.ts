@@ -1,12 +1,16 @@
 import path from "node:path";
+import { Client } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import {
+  DESIGNATED_TEST_DB_HOST,
+  DESIGNATED_TEST_DB_PORT,
   EnvValidationError,
   REQUIRED_TEST_DB_NAME,
   ROOT_ENV_PATH,
   extractPostgresDatabaseName,
   parseEnv,
   resolveDatabaseUrl,
+  validateTestDatabaseTarget,
 } from "../src/config/env.js";
 
 const VALID_SECRET = "a_very_long_test_jwt_secret_at_least_32_characters";
@@ -138,14 +142,89 @@ describe("environment configuration", () => {
     expect(env.testDatabaseUrl).toBe(TEST_DB_URL);
   });
 
-  it("accepts validly percent-encoded sweety_test database name in test mode (M-2)", () => {
-    const encodedUrl = "postgresql://sweety:test_pass@127.0.0.1:5433/%73weety%5Ftest";
-    const env = parseEnv(
-      baseTestEnv({
-        TEST_DATABASE_URL: encodedUrl,
-      })
+  it("accepts validly percent-encoded credentials and sweety_test database names that agree with pg driver (M-2/H1)", () => {
+    const validEncodedUrls = [
+      "postgresql://sweety:test_pass@127.0.0.1:5433/%73weety%5Ftest",
+      "postgresql://sweety:my%20pass@127.0.0.1:5433/%73weety%5Ftest",
+      "postgresql://sweety:p%23ss%3Fword@127.0.0.1:5433/sweety%5Ftest",
+    ];
+
+    for (const encodedUrl of validEncodedUrls) {
+      const driverClient = new Client({ connectionString: encodedUrl });
+      expect(driverClient.host).toBe(DESIGNATED_TEST_DB_HOST);
+      expect(driverClient.port).toBe(DESIGNATED_TEST_DB_PORT);
+      expect(driverClient.database).toBe(REQUIRED_TEST_DB_NAME);
+
+      const env = parseEnv(
+        baseTestEnv({
+          TEST_DATABASE_URL: encodedUrl,
+        })
+      );
+      expect(env.databaseUrl).toBe(encodedUrl);
+      expect(
+        resolveDatabaseUrl({
+          NODE_ENV: "test",
+          TEST_DATABASE_URL: encodedUrl,
+        })
+      ).toBe(encodedUrl);
+    }
+  });
+
+  it("rejects literal-space credentials paired with percent-encoded database name where pg driver disagrees (H1)", () => {
+    const parserDisagreementUrl =
+      "postgresql://sweety:my pass@127.0.0.1:5433/%73weety%5Ftest";
+
+    // Confirm parser disagreement without opening a connection.
+    expect(extractPostgresDatabaseName(parserDisagreementUrl)).toBe(
+      REQUIRED_TEST_DB_NAME
     );
-    expect(env.databaseUrl).toBe(encodedUrl);
+    const driverClient = new Client({ connectionString: parserDisagreementUrl });
+    expect(driverClient.database).toBe("sweety%5Ftest");
+
+    const check = validateTestDatabaseTarget(parserDisagreementUrl);
+    expect(check).toEqual({
+      ok: false,
+      message: expect.stringContaining(REQUIRED_TEST_DB_NAME),
+    });
+
+    expect(() =>
+      parseEnv(baseTestEnv({ TEST_DATABASE_URL: parserDisagreementUrl }))
+    ).toThrow(EnvValidationError);
+
+    expect(() =>
+      resolveDatabaseUrl({
+        NODE_ENV: "test",
+        TEST_DATABASE_URL: parserDisagreementUrl,
+      })
+    ).toThrow(EnvValidationError);
+  });
+
+  it("rejects effective driver host, port, and database mismatches on TEST_DATABASE_URL (H1)", () => {
+    const mismatchedTargets = [
+      "postgresql://sweety:pass@localhost:5433/sweety_test",
+      "postgresql://sweety:pass@127.0.0.2:5433/sweety_test",
+      "postgresql://sweety:pass@[::1]:5433/sweety_test",
+      "postgresql://sweety:pass@127.0.0.1:5432/sweety_test",
+      "postgresql://sweety:pass@127.0.0.1/sweety_test",
+      "postgresql://sweety:pass@127.0.0.1:/sweety_test",
+      "postgresql://sweety:pass@127.0.0.1:5433/sweety",
+      "postgresql://sweety:pass@127.0.0.1:5433/other_test",
+      "postgresql://sweety:pass@127.0.0.1:5433/sweety%2Ftest",
+      "postgresql://sweety:pass@127.0.0.1:5433/sweety_test%20",
+    ];
+
+    for (const url of mismatchedTargets) {
+      expect(validateTestDatabaseTarget(url).ok).toBe(false);
+      expect(() =>
+        parseEnv(baseTestEnv({ TEST_DATABASE_URL: url }))
+      ).toThrow(EnvValidationError);
+      expect(() =>
+        resolveDatabaseUrl({
+          NODE_ENV: "test",
+          TEST_DATABASE_URL: url,
+        })
+      ).toThrow(EnvValidationError);
+    }
   });
 
   it("rejects malformed percent-encoding and ambiguous multi-slash URLs with EnvValidationError (M-2)", () => {
@@ -223,6 +302,36 @@ describe("environment configuration", () => {
         })
       )
     ).toThrow(/sweety_test/);
+  });
+
+  it("rejects query parameter and fragment overrides on TEST_DATABASE_URL in parseEnv and resolveDatabaseUrl", () => {
+    const queryOverrideUrls = [
+      `${TEST_DB_URL}?host=evil.example`,
+      `${TEST_DB_URL}?port=5432`,
+      `${TEST_DB_URL}?dbname=sweety`,
+      `${TEST_DB_URL}?database=sweety`,
+      `${TEST_DB_URL}?sslmode=disable`,
+      `${TEST_DB_URL}?options=-c%20search_path%3Dpublic`,
+      `${TEST_DB_URL}?`,
+      `${TEST_DB_URL}#fragment`,
+    ];
+
+    for (const url of queryOverrideUrls) {
+      expect(() =>
+        parseEnv(
+          baseTestEnv({
+            TEST_DATABASE_URL: url,
+          })
+        )
+      ).toThrow(EnvValidationError);
+
+      expect(() =>
+        resolveDatabaseUrl({
+          NODE_ENV: "test",
+          TEST_DATABASE_URL: url,
+        })
+      ).toThrow(EnvValidationError);
+    }
   });
 
   it("prevents development or production from targeting sweety_test", () => {

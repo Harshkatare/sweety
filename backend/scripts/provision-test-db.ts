@@ -3,6 +3,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Client } from "pg";
 import { REQUIRED_TEST_DB_NAME, loadRootEnv } from "../src/config/env.js";
 import { createDatabase } from "../src/db/index.js";
+import { createLogger } from "../src/lib/logger.js";
 import {
   MIGRATIONS_FOLDER,
   validateTestDatabaseEnv,
@@ -68,8 +69,15 @@ async function main(): Promise<void> {
   }
 }
 
+const errorLogger = createLogger({
+  level: "error",
+  destination: process.stderr,
+});
+
 main().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`Failed to provision/migrate ${REQUIRED_TEST_DB_NAME}: ${message}`);
+  errorLogger.error(
+    { err: error, database: REQUIRED_TEST_DB_NAME },
+    "Failed to provision or migrate test database"
+  );
   process.exitCode = 1;
 });

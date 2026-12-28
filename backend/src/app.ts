@@ -17,6 +17,7 @@ import {
 } from "./middleware/error-handler.js";
 import {
   createOriginValidationMiddleware,
+  disableApiResponseCaching,
   requireJsonContentType,
 } from "./middleware/security.js";
 import { createAuthRouter } from "./modules/auth/auth.routes.js";
@@ -68,6 +69,7 @@ export function createApp(options: CreateAppOptions): Express {
       exposedHeaders: ["X-Request-Id"],
     })
   );
+  app.use("/api", disableApiResponseCaching);
   app.use(createOriginValidationMiddleware(options.corsOrigins));
   app.use(requireJsonContentType);
   app.use(express.json({ limit: options.jsonLimit ?? "64kb" }));
