@@ -113,6 +113,9 @@ export async function startServer(
       corsOrigins: env.corsOrigins,
       logger: activeLogger,
       checkDatabase: dbClient.verifyConnection,
+      db: dbClient.db,
+      jwtSecret: env.jwtSecret,
+      isProduction: env.isProduction,
     });
 
     server = createServer(app);

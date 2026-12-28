@@ -3,7 +3,13 @@ import cors from "cors";
 import express, { type Express, type Request, type Response } from "express";
 import helmet from "helmet";
 import type { Logger } from "pino";
+import type { AppDatabase } from "./db/index.js";
 import { createHttpLogger } from "./lib/logger.js";
+import {
+  createAuthRateLimiters,
+  type AuthRateLimitOptions,
+} from "./lib/rate-limit/auth-rate-limit.js";
+import { createAuthMiddleware } from "./middleware/auth.middleware.js";
 import {
   errorHandler,
   getRequestId,
@@ -13,11 +19,18 @@ import {
   createOriginValidationMiddleware,
   requireJsonContentType,
 } from "./middleware/security.js";
+import { createAuthRouter } from "./modules/auth/auth.routes.js";
+import { createAuthService } from "./modules/auth/auth.service.js";
 
 export interface CreateAppOptions {
   readonly corsOrigins: readonly string[];
   readonly logger: Logger;
   readonly checkDatabase: () => Promise<void>;
+  readonly db?: AppDatabase;
+  readonly jwtSecret?: string;
+  readonly isProduction?: boolean;
+  readonly trustProxy?: boolean | number;
+  readonly rateLimit?: AuthRateLimitOptions;
   readonly jsonLimit?: string;
 }
 
@@ -29,6 +42,9 @@ export function createApp(options: CreateAppOptions): Express {
   const allowedOriginSet = new Set(options.corsOrigins);
 
   app.disable("x-powered-by");
+  if (options.trustProxy !== undefined) {
+    app.set("trust proxy", options.trustProxy);
+  }
 
   app.use(createHttpLogger(options.logger));
   app.use(helmet());
@@ -74,6 +90,34 @@ export function createApp(options: CreateAppOptions): Express {
       });
     }
   });
+
+  if (options.db !== undefined || options.jwtSecret !== undefined) {
+    if (!options.db || !options.jwtSecret) {
+      throw new Error(
+        "Both db and jwtSecret are required to mount authentication routes."
+      );
+    }
+
+    const authService = createAuthService({
+      db: options.db,
+      jwtSecret: options.jwtSecret,
+    });
+    const requireAuth = createAuthMiddleware({
+      db: options.db,
+      jwtSecret: options.jwtSecret,
+    });
+    const rateLimiters = createAuthRateLimiters(options.rateLimit);
+
+    app.use(
+      "/api/auth",
+      createAuthRouter({
+        authService,
+        requireAuth,
+        rateLimiters,
+        isProduction: options.isProduction ?? false,
+      })
+    );
+  }
 
   app.use(notFoundHandler);
   app.use(errorHandler);
