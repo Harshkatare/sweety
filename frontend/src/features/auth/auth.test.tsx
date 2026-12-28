@@ -1,0 +1,382 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AppRoutes } from "../../App";
+import type { PublicUser } from "./auth.types";
+import {
+  authKeys,
+  createAppQueryClient,
+  privateKeys,
+} from "../../lib/query/client";
+
+const SAMPLE_USER: PublicUser = {
+  id: "11111111-1111-4111-8111-111111111111",
+  name: "Aarav Sharma",
+  email: "aarav@example.com",
+  createdAt: "2026-12-28T00:00:00.000Z",
+  updatedAt: "2026-12-28T00:00:00.000Z",
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function renderApp(
+  initialEntries: string[] = ["/"],
+  queryClient: QueryClient = createAppQueryClient()
+) {
+  const result = render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={initialEntries}>
+        <AppRoutes />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  return { ...result, queryClient };
+}
+
+describe("Authentication and session management", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("shows bootstrap pending screen without flashing protected content", async () => {
+    let resolveMe!: (value: Response) => void;
+    const mePromise = new Promise<Response>((resolve) => {
+      resolveMe = resolve;
+    });
+
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(mePromise));
+
+    renderApp(["/"]);
+
+    expect(screen.getByText("Checking your session...")).toBeInTheDocument();
+    expect(screen.queryByText("Today's readings")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Welcome back" })
+    ).not.toBeInTheDocument();
+
+    resolveMe(
+      jsonResponse(
+        { error: { code: "UNAUTHORIZED", message: "Authentication required." } },
+        401
+      )
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Welcome back" })
+    ).toBeInTheDocument();
+  });
+
+  it("distinguishes network failures during bootstrap from confirmed logout and allows retry", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Network down"))
+      .mockResolvedValueOnce(jsonResponse({ user: SAMPLE_USER }, 200));
+
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+
+    renderApp(["/"]);
+
+    expect(
+      await screen.findByRole("heading", { name: "Session check unavailable" })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Welcome back" })
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(
+      await screen.findByRole("heading", { name: /Aarav/ })
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("redirects authenticated users away from /login and /register", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(jsonResponse({ user: SAMPLE_USER }, 200))
+    );
+
+    renderApp(["/login"]);
+
+    expect(
+      await screen.findByRole("heading", { name: /Aarav/ })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Welcome back" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("validates login form, toggles password visibility, prevents duplicate submits, and preserves input on error", async () => {
+    let resolveLogin!: (value: Response) => void;
+    const loginPromise = new Promise<Response>((resolve) => {
+      resolveLogin = resolve;
+    });
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { error: { code: "UNAUTHORIZED", message: "Authentication required." } },
+          401
+        )
+      )
+      .mockReturnValueOnce(loginPromise);
+
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+
+    renderApp(["/login"]);
+
+    expect(
+      await screen.findByRole("heading", { name: "Welcome back" })
+    ).toBeInTheDocument();
+
+    // Client validation prevents empty submission
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Email is required.")).toBeInTheDocument();
+    expect(screen.getByText("Password is required.")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const emailInput = screen.getByLabelText("Email");
+    const passwordInput = screen.getByLabelText("Password");
+    expect(emailInput).toHaveAttribute("autocomplete", "email");
+    expect(passwordInput).toHaveAttribute("autocomplete", "current-password");
+
+    // Password visibility toggle
+    expect(passwordInput).toHaveAttribute("type", "password");
+    await user.click(screen.getByRole("button", { name: "Show password" }));
+    expect(passwordInput).toHaveAttribute("type", "text");
+    await user.click(screen.getByRole("button", { name: "Hide password" }));
+    expect(passwordInput).toHaveAttribute("type", "password");
+
+    await user.type(emailInput, "aarav@example.com");
+    await user.type(passwordInput, "wrong-password-1");
+
+    // Pending state and duplicate submit prevention
+    const submitBtn = screen.getByRole("button", { name: "Sign in" });
+    await user.click(submitBtn);
+    expect(screen.getByRole("button", { name: "Signing in..." })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Signing in..." }));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Backend 401 preserves inputs and displays alert
+    resolveLogin(
+      jsonResponse(
+        {
+          error: {
+            code: "INVALID_CREDENTIALS",
+            message: "Invalid email or password.",
+            requestId: "req-401",
+          },
+        },
+        401
+      )
+    );
+
+    expect(
+      await screen.findByText("Invalid email or password.")
+    ).toBeInTheDocument();
+    expect(screen.getByText(/INVALID_CREDENTIALS/)).toBeInTheDocument();
+    expect(emailInput).toHaveValue("aarav@example.com");
+    expect(passwordInput).toHaveValue("wrong-password-1");
+  });
+
+  it("validates registration rules (min length, 72-byte UTF-8 cap) and maps backend field errors", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { error: { code: "UNAUTHORIZED", message: "Authentication required." } },
+          401
+        )
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: {
+              code: "EMAIL_ALREADY_EXISTS",
+              message: "An account with this email already exists.",
+              field: "email",
+            },
+          },
+          409
+        )
+      )
+      .mockResolvedValueOnce(jsonResponse({ user: SAMPLE_USER }, 201));
+
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+
+    renderApp(["/register"]);
+
+    expect(
+      await screen.findByRole("heading", { name: "Create your account" })
+    ).toBeInTheDocument();
+
+    const nameInput = screen.getByLabelText("Full name");
+    const emailInput = screen.getByLabelText("Email");
+    const passwordInput = screen.getByLabelText("Password");
+
+    expect(nameInput).toHaveAttribute("autocomplete", "name");
+    expect(emailInput).toHaveAttribute("autocomplete", "email");
+    expect(passwordInput).toHaveAttribute("autocomplete", "new-password");
+
+    // Test 72-byte UTF-8 limit with 20 4-byte emoji chars (80 bytes)
+    await user.type(nameInput, "Aarav Sharma");
+    await user.type(emailInput, "aarav@example.com");
+    await user.type(passwordInput, "😀".repeat(20));
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+
+    expect(
+      await screen.findByText("Password cannot exceed 72 UTF-8 bytes.")
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Replace with valid passphrase (preserving spaces) -> backend returns 409 on email
+    await user.clear(passwordInput);
+    await user.type(passwordInput, "  calm morning walk  ");
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+
+    expect(
+      await screen.findByText("An account with this email already exists.")
+    ).toBeInTheDocument();
+    expect(emailInput).toHaveAttribute("aria-invalid", "true");
+    // Inputs remain intact
+    expect(passwordInput).toHaveValue("  calm morning walk  ");
+
+    // Fix email and succeed
+    await user.clear(emailInput);
+    await user.type(emailInput, "new.aarav@example.com");
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+
+    expect(
+      await screen.findByRole("heading", { name: /Aarav/ })
+    ).toBeInTheDocument();
+  });
+
+  it("cancels and clears private queries on logout and redirects to /login", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return jsonResponse({ user: SAMPLE_USER }, 200);
+      }
+      if (url === "/api/auth/logout") {
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    const queryClient = createAppQueryClient();
+
+    // Seed private query cache and spy on cancelQueries/removeQueries
+    queryClient.setQueryData([...privateKeys.all, "readings"], [
+      { id: "r1", glucoseValue: 110 },
+    ]);
+    const cancelSpy = vi.spyOn(queryClient, "cancelQueries");
+    const removeSpy = vi.spyOn(queryClient, "removeQueries");
+
+    renderApp(["/"], queryClient);
+
+    expect(
+      await screen.findByRole("heading", { name: /Aarav/ })
+    ).toBeInTheDocument();
+    expect(
+      queryClient.getQueryData([...privateKeys.all, "readings"])
+    ).toBeDefined();
+
+    // Open desktop account menu and click Log out
+    await user.click(screen.getByRole("button", { name: /Aarav/i }));
+    await user.click(screen.getByRole("menuitem", { name: "Log out" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Welcome back" })
+    ).toBeInTheDocument();
+
+    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: privateKeys.all });
+    expect(removeSpy).toHaveBeenCalledWith({ queryKey: privateKeys.all });
+    expect(
+      queryClient.getQueryData([...privateKeys.all, "readings"])
+    ).toBeUndefined();
+    expect(queryClient.getQueryData(authKeys.session())).toBeNull();
+  });
+
+  it("does not clear session when logout fails with a network error", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return jsonResponse({ user: SAMPLE_USER }, 200);
+      }
+      if (url === "/api/auth/logout") {
+        throw new TypeError("Network failure");
+      }
+      return jsonResponse({}, 404);
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    const queryClient = createAppQueryClient();
+    queryClient.setQueryData([...privateKeys.all, "readings"], [{ id: "r1" }]);
+
+    renderApp(["/"], queryClient);
+
+    expect(
+      await screen.findByRole("heading", { name: /Aarav/ })
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Aarav/i }));
+    await user.click(screen.getByRole("menuitem", { name: "Log out" }));
+
+    expect(await screen.findByText("Logout failed")).toBeInTheDocument();
+    expect(queryClient.getQueryData(authKeys.session())).toEqual(SAMPLE_USER);
+    expect(
+      queryClient.getQueryData([...privateKeys.all, "readings"])
+    ).toEqual([{ id: "r1" }]);
+  });
+
+  it("clears private queries when session loss (401) is confirmed on refetch", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ user: SAMPLE_USER }, 200))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { error: { code: "UNAUTHORIZED", message: "Session expired." } },
+          401
+        )
+      );
+
+    vi.stubGlobal("fetch", fetchMock);
+    const queryClient = createAppQueryClient();
+    queryClient.setQueryData([...privateKeys.all, "reports"], { count: 4 });
+
+    renderApp(["/"], queryClient);
+
+    expect(
+      await screen.findByRole("heading", { name: /Aarav/ })
+    ).toBeInTheDocument();
+
+    // Simulate background or triggered session revalidation returning 401
+    await queryClient.refetchQueries({ queryKey: authKeys.session() });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Welcome back" })
+      ).toBeInTheDocument();
+    });
+
+    expect(
+      queryClient.getQueryData([...privateKeys.all, "reports"])
+    ).toBeUndefined();
+  });
+});
