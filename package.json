@@ -12,6 +12,8 @@
     "dev:frontend": "pnpm --filter @sweety/frontend dev",
     "build:frontend": "pnpm --filter @sweety/frontend build",
     "typecheck:frontend": "pnpm --filter @sweety/frontend typecheck",
-    "test:frontend": "pnpm --filter @sweety/frontend test"
+    "test:frontend": "pnpm --filter @sweety/frontend test",
+    "db:seed": "pnpm --filter @sweety/backend db:seed",
+    "db:seed:remote": "pnpm --filter @sweety/backend db:seed:remote"
   }
 }

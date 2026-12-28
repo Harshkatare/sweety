@@ -14,7 +14,9 @@
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:migrate:test": "tsx scripts/provision-test-db.ts"
+    "db:migrate:test": "tsx scripts/provision-test-db.ts",
+    "db:seed": "tsx scripts/seed.ts",
+    "db:seed:remote": "tsx scripts/seed-remote.ts"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
