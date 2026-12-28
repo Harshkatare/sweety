@@ -6,10 +6,17 @@ export const authKeys = {
 };
 
 /**
- * Root key prefix for all user-scoped private domain data (readings, reports).
+ * Root key prefix for all user-scoped private domain data, partitioned by userId.
  */
 export const privateKeys = {
   all: ["private"] as const,
+  user: (userId: string) => ["private", userId] as const,
+  readings: (userId: string) => ["private", userId, "readings"] as const,
+  readingDetail: (userId: string, readingId: string) =>
+    ["private", userId, "readings", "detail", readingId] as const,
+  reports: (userId: string) => ["private", userId, "reports"] as const,
+  dailyReport: (userId: string, date: string) =>
+    ["private", userId, "reports", "daily", date] as const,
 };
 
 /**
