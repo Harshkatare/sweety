@@ -21,6 +21,8 @@ import {
 } from "./middleware/security.js";
 import { createAuthRouter } from "./modules/auth/auth.routes.js";
 import { createAuthService } from "./modules/auth/auth.service.js";
+import { createReadingsRouter } from "./modules/readings/readings.routes.js";
+import { createReadingsService } from "./modules/readings/readings.service.js";
 
 export interface CreateAppOptions {
   readonly corsOrigins: readonly string[];
@@ -32,6 +34,7 @@ export interface CreateAppOptions {
   readonly trustProxy?: boolean | number;
   readonly rateLimit?: AuthRateLimitOptions;
   readonly jsonLimit?: string;
+  readonly now?: () => Date;
 }
 
 /**
@@ -94,7 +97,7 @@ export function createApp(options: CreateAppOptions): Express {
   if (options.db !== undefined || options.jwtSecret !== undefined) {
     if (!options.db || !options.jwtSecret) {
       throw new Error(
-        "Both db and jwtSecret are required to mount authentication routes."
+        "Both db and jwtSecret are required to mount API routes."
       );
     }
 
@@ -107,6 +110,10 @@ export function createApp(options: CreateAppOptions): Express {
       jwtSecret: options.jwtSecret,
     });
     const rateLimiters = createAuthRateLimiters(options.rateLimit);
+    const readingsService = createReadingsService({
+      db: options.db,
+      ...(options.now !== undefined ? { now: options.now } : {}),
+    });
 
     app.use(
       "/api/auth",
@@ -115,6 +122,14 @@ export function createApp(options: CreateAppOptions): Express {
         requireAuth,
         rateLimiters,
         isProduction: options.isProduction ?? false,
+      })
+    );
+
+    app.use(
+      "/api/readings",
+      createReadingsRouter({
+        readingsService,
+        requireAuth,
       })
     );
   }
