@@ -2,17 +2,47 @@ import type { NextFunction, Request, Response } from "express";
 import { AppError } from "../lib/errors.js";
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const ALLOWED_SEC_FETCH_SITES = new Set(["same-origin", "same-site"]);
 
 function extractOriginFromReferer(refererHeader: string): string | null {
   try {
-    return new URL(refererHeader).origin;
+    const origin = new URL(refererHeader).origin;
+    return origin === "null" ? null : origin;
   } catch {
     return null;
   }
 }
 
+function readSingleHeader(
+  value: string | string[] | undefined
+): { present: false } | { present: true; valid: false } | { present: true; valid: true; value: string } {
+  if (value === undefined) {
+    return { present: false };
+  }
+  if (typeof value !== "string") {
+    return { present: true, valid: false };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return { present: true, valid: false };
+  }
+  return { present: true, valid: true, value: trimmed };
+}
+
+function forbiddenOrigin(message: string): AppError {
+  return new AppError({
+    statusCode: 403,
+    code: "FORBIDDEN_ORIGIN",
+    message,
+  });
+}
+
 /**
- * Rejects state-changing requests coming from disallowed origins.
+ * Rejects browser-originated state-changing requests with untrusted, conflicting, or missing origin signals.
+ *
+ * Non-browser HTTP clients (e.g. curl, server-to-server callers, test agents) that send no Origin,
+ * Referer, or Sec-Fetch-* headers are intentionally permitted; requests carrying any browser Fetch
+ * Metadata header without Origin/Referer are only accepted when Sec-Fetch-Site is "same-origin".
  */
 export function createOriginValidationMiddleware(
   allowedOrigins: readonly string[]
@@ -29,49 +59,58 @@ export function createOriginValidationMiddleware(
       return;
     }
 
-    const originHeader = req.headers.origin;
-    if (typeof originHeader === "string") {
-      if (!allowedOriginSet.has(originHeader)) {
-        next(
-          new AppError({
-            statusCode: 403,
-            code: "FORBIDDEN_ORIGIN",
-            message: "Cross-origin state-changing request is not allowed.",
-          })
-        );
+    const secFetchSite = readSingleHeader(req.headers["sec-fetch-site"]);
+    if (secFetchSite.present) {
+      if (!secFetchSite.valid || !ALLOWED_SEC_FETCH_SITES.has(secFetchSite.value)) {
+        next(forbiddenOrigin("Untrusted or invalid Sec-Fetch-Site header."));
         return;
       }
-      next();
-      return;
     }
 
-    const refererHeader = req.headers.referer;
-    if (typeof refererHeader === "string") {
-      const refererOrigin = extractOriginFromReferer(refererHeader);
+    const originHeader = readSingleHeader(req.headers.origin);
+    if (originHeader.present) {
+      if (
+        !originHeader.valid ||
+        originHeader.value === "null" ||
+        !allowedOriginSet.has(originHeader.value)
+      ) {
+        next(forbiddenOrigin("Cross-origin state-changing request is not allowed."));
+        return;
+      }
+    }
+
+    const refererHeader = readSingleHeader(req.headers.referer);
+    let refererOrigin: string | null = null;
+    if (refererHeader.present) {
+      refererOrigin = refererHeader.valid
+        ? extractOriginFromReferer(refererHeader.value)
+        : null;
       if (!refererOrigin || !allowedOriginSet.has(refererOrigin)) {
-        next(
-          new AppError({
-            statusCode: 403,
-            code: "FORBIDDEN_ORIGIN",
-            message: "Cross-origin state-changing request is not allowed.",
-          })
-        );
+        next(forbiddenOrigin("Cross-origin state-changing request is not allowed."));
         return;
       }
-      next();
-      return;
     }
 
-    const secFetchSite = req.headers["sec-fetch-site"];
-    if (secFetchSite === "cross-site") {
-      next(
-        new AppError({
-          statusCode: 403,
-          code: "FORBIDDEN_ORIGIN",
-          message: "Cross-site state-changing request is not allowed.",
-        })
-      );
-      return;
+    if (originHeader.present && originHeader.valid && refererOrigin !== null) {
+      if (originHeader.value !== refererOrigin) {
+        next(forbiddenOrigin("Conflicting Origin and Referer headers."));
+        return;
+      }
+    }
+
+    if (!originHeader.present && !refererHeader.present) {
+      const hasBrowserFetchMetadata =
+        secFetchSite.present ||
+        req.headers["sec-fetch-mode"] !== undefined ||
+        req.headers["sec-fetch-dest"] !== undefined;
+
+      if (
+        hasBrowserFetchMetadata &&
+        (!secFetchSite.present || !secFetchSite.valid || secFetchSite.value !== "same-origin")
+      ) {
+        next(forbiddenOrigin("Missing origin headers on browser state-changing request."));
+        return;
+      }
     }
 
     next();
