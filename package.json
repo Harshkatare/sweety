@@ -8,6 +8,10 @@
     "dev:backend": "pnpm --filter @sweety/backend dev",
     "build:backend": "pnpm --filter @sweety/backend build",
     "typecheck:backend": "pnpm --filter @sweety/backend typecheck",
-    "test:backend": "pnpm --filter @sweety/backend test"
+    "test:backend": "pnpm --filter @sweety/backend test",
+    "dev:frontend": "pnpm --filter @sweety/frontend dev",
+    "build:frontend": "pnpm --filter @sweety/frontend build",
+    "typecheck:frontend": "pnpm --filter @sweety/frontend typecheck",
+    "test:frontend": "pnpm --filter @sweety/frontend test"
   }
 }
