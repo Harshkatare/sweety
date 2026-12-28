@@ -1160,4 +1160,513 @@ describe("M2 readings CRUD integration tests", () => {
       expect(logs).not.toContain(readingId);
     });
   });
+
+  describe("pagination and query filtering on GET /api/readings", () => {
+    function formatDayOffset(baseYear: number, baseMonth: number, baseDay: number, offsetDays: number): string {
+      const date = new Date(Date.UTC(baseYear, baseMonth - 1, baseDay - offsetDays));
+      const y = String(date.getUTCFullYear()).padStart(4, "0");
+      const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+      const d = String(date.getUTCDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    }
+
+    async function seedReadingsBatch(
+      userId: string,
+      entries: Array<{ date: string; slot: (typeof READING_SLOTS)[number]; glucoseValue: number }>
+    ) {
+      await testDb.db.insert(readings).values(
+        entries.map((entry) => ({
+          userId,
+          date: entry.date,
+          slot: entry.slot,
+          glucoseValue: entry.glucoseValue,
+        }))
+      );
+    }
+
+    it("preserves unpaginated contract by default and supports optional unpaginated filters", async () => {
+      const app = buildApp({ now: () => new Date("2026-10-20T06:00:00.000Z") });
+      const user = await registerUser(app, "unpaginated-compat@example.com");
+
+      await seedReadingsBatch(user.id, [
+        { date: "2026-10-14", slot: "After dinner", glucoseValue: 132 },
+        { date: "2026-10-15", slot: "After lunch", glucoseValue: 141 },
+        { date: "2026-10-15", slot: "Morning (fasting)", glucoseValue: 96 },
+      ]);
+
+      const unpaginated = await request(app)
+        .get("/api/readings")
+        .set("Cookie", user.cookie);
+      expect(unpaginated.status).toBe(200);
+      expect(unpaginated.body).not.toHaveProperty("pagination");
+      expect(
+        unpaginated.body.readings.map((r: { date: string; slot: string }) => [
+          r.date,
+          r.slot,
+        ])
+      ).toEqual([
+        ["2026-10-15", "Morning (fasting)"],
+        ["2026-10-15", "After lunch"],
+        ["2026-10-14", "After dinner"],
+      ]);
+
+      const filteredUnpaginated = await request(app)
+        .get("/api/readings?date=2026-10-15")
+        .set("Cookie", user.cookie);
+      expect(filteredUnpaginated.status).toBe(200);
+      expect(filteredUnpaginated.body).not.toHaveProperty("pagination");
+      expect(
+        filteredUnpaginated.body.readings.map((r: { slot: string }) => r.slot)
+      ).toEqual(["Morning (fasting)", "After lunch"]);
+    });
+
+    it("paginates first, intermediate, final, empty, and out-of-range pages with deterministic ordering", async () => {
+      const app = buildApp({ now: () => new Date("2026-10-20T06:00:00.000Z") });
+      const user = await registerUser(app, "paginate-pages@example.com");
+
+      // Create 23 readings across 6 days (5 full days * 4 + 1 day * 3) inserted in scrambled order.
+      const entries: Array<{
+        date: string;
+        slot: (typeof READING_SLOTS)[number];
+        glucoseValue: number;
+      }> = [];
+      for (let dayOffset = 5; dayOffset >= 0; dayOffset--) {
+        const date = formatDayOffset(2026, 10, 15, dayOffset);
+        const slots =
+          dayOffset === 5 ? READING_SLOTS.slice(0, 3) : READING_SLOTS;
+        for (const slot of [...slots].reverse()) {
+          entries.push({
+            date,
+            slot,
+            glucoseValue: 90 + dayOffset * 10,
+          });
+        }
+      }
+      await seedReadingsBatch(user.id, entries);
+
+      const expectedKeys = [
+        "2026-10-15|Morning (fasting)",
+        "2026-10-15|After breakfast",
+        "2026-10-15|After lunch",
+        "2026-10-15|After dinner",
+        "2026-10-14|Morning (fasting)",
+        "2026-10-14|After breakfast",
+        "2026-10-14|After lunch",
+        "2026-10-14|After dinner",
+        "2026-10-13|Morning (fasting)",
+        "2026-10-13|After breakfast",
+        "2026-10-13|After lunch",
+        "2026-10-13|After dinner",
+        "2026-10-12|Morning (fasting)",
+        "2026-10-12|After breakfast",
+        "2026-10-12|After lunch",
+        "2026-10-12|After dinner",
+        "2026-10-11|Morning (fasting)",
+        "2026-10-11|After breakfast",
+        "2026-10-11|After lunch",
+        "2026-10-11|After dinner",
+        "2026-10-10|Morning (fasting)",
+        "2026-10-10|After breakfast",
+        "2026-10-10|After lunch",
+      ];
+
+      // Default limit=10 when only page is specified; default page=1 when only limit is specified.
+      const page1 = await request(app)
+        .get("/api/readings?page=1")
+        .set("Cookie", user.cookie);
+      expect(page1.status).toBe(200);
+      expect(page1.body.pagination).toEqual({
+        page: 1,
+        limit: 10,
+        total: 23,
+        totalPages: 3,
+      });
+      expect(
+        page1.body.readings.map((r: { date: string; slot: string }) => `${r.date}|${r.slot}`)
+      ).toEqual(expectedKeys.slice(0, 10));
+
+      const page2 = await request(app)
+        .get("/api/readings?page=2&limit=10")
+        .set("Cookie", user.cookie);
+      expect(page2.status).toBe(200);
+      expect(page2.body.pagination).toEqual({
+        page: 2,
+        limit: 10,
+        total: 23,
+        totalPages: 3,
+      });
+      expect(
+        page2.body.readings.map((r: { date: string; slot: string }) => `${r.date}|${r.slot}`)
+      ).toEqual(expectedKeys.slice(10, 20));
+
+      const page3 = await request(app)
+        .get("/api/readings?page=3&limit=10")
+        .set("Cookie", user.cookie);
+      expect(page3.status).toBe(200);
+      expect(page3.body.pagination).toEqual({
+        page: 3,
+        limit: 10,
+        total: 23,
+        totalPages: 3,
+      });
+      expect(
+        page3.body.readings.map((r: { date: string; slot: string }) => `${r.date}|${r.slot}`)
+      ).toEqual(expectedKeys.slice(20, 23));
+
+      // Out-of-range page keeps accurate total and totalPages with empty readings array.
+      const outOfRange = await request(app)
+        .get("/api/readings?page=4&limit=10")
+        .set("Cookie", user.cookie);
+      expect(outOfRange.status).toBe(200);
+      expect(outOfRange.body).toEqual({
+        readings: [],
+        pagination: {
+          page: 4,
+          limit: 10,
+          total: 23,
+          totalPages: 3,
+        },
+      });
+
+      // Only limit specified defaults page to 1.
+      const limitOnly = await request(app)
+        .get("/api/readings?limit=5")
+        .set("Cookie", user.cookie);
+      expect(limitOnly.status).toBe(200);
+      expect(limitOnly.body.pagination).toEqual({
+        page: 1,
+        limit: 5,
+        total: 23,
+        totalPages: 5,
+      });
+      expect(
+        limitOnly.body.readings.map((r: { date: string; slot: string }) => `${r.date}|${r.slot}`)
+      ).toEqual(expectedKeys.slice(0, 5));
+
+      // Empty user dataset returns total 0 and totalPages 0.
+      const emptyUser = await registerUser(app, "paginate-empty@example.com");
+      const emptyRes = await request(app)
+        .get("/api/readings?page=1")
+        .set("Cookie", emptyUser.cookie);
+      expect(emptyRes.status).toBe(200);
+      expect(emptyRes.body).toEqual({
+        readings: [],
+        pagination: {
+          page: 1,
+          limit: 10,
+          total: 0,
+          totalPages: 0,
+        },
+      });
+    });
+
+    it("supports maximum limit of 100 and rejects out-of-bounds, malformed, duplicate, and unknown query params", async () => {
+      const app = buildApp({ now: () => new Date("2026-10-20T06:00:00.000Z") });
+      const user = await registerUser(app, "paginate-val@example.com");
+
+      const entries: Array<{
+        date: string;
+        slot: (typeof READING_SLOTS)[number];
+        glucoseValue: number;
+      }> = [];
+      for (let dayOffset = 0; dayOffset < 26; dayOffset++) {
+        const date = formatDayOffset(2026, 10, 15, dayOffset);
+        for (const slot of READING_SLOTS) {
+          entries.push({ date, slot, glucoseValue: 110 });
+        }
+      }
+      // 26 * 4 = 104 readings.
+      await seedReadingsBatch(user.id, entries);
+
+      const maxLimitPage1 = await request(app)
+        .get("/api/readings?page=1&limit=100")
+        .set("Cookie", user.cookie);
+      expect(maxLimitPage1.status).toBe(200);
+      expect(maxLimitPage1.body.readings).toHaveLength(100);
+      expect(maxLimitPage1.body.pagination).toEqual({
+        page: 1,
+        limit: 100,
+        total: 104,
+        totalPages: 2,
+      });
+
+      const maxLimitPage2 = await request(app)
+        .get("/api/readings?page=2&limit=100")
+        .set("Cookie", user.cookie);
+      expect(maxLimitPage2.status).toBe(200);
+      expect(maxLimitPage2.body.readings).toHaveLength(4);
+
+      const invalidCases: Array<{ query: string; expectedField?: string }> = [
+        { query: "page=0", expectedField: "page" },
+        { query: "page=-1", expectedField: "page" },
+        { query: "page=1.5", expectedField: "page" },
+        { query: "page=abc", expectedField: "page" },
+        { query: "page=01", expectedField: "page" },
+        { query: "page=%2B1", expectedField: "page" },
+        { query: "page=1e2", expectedField: "page" },
+        { query: "page=", expectedField: "page" },
+        { query: "page=%20", expectedField: "page" },
+        { query: "page=1&page=2", expectedField: "page" },
+        { query: "page=2147483648", expectedField: "page" },
+        { query: "page=99999999999999999999", expectedField: "page" },
+        { query: "page=300000000&limit=10", expectedField: "page" },
+        { query: "limit=0", expectedField: "limit" },
+        { query: "limit=-5", expectedField: "limit" },
+        { query: "limit=101", expectedField: "limit" },
+        { query: "limit=10.5", expectedField: "limit" },
+        { query: "limit=abc", expectedField: "limit" },
+        { query: "limit=010", expectedField: "limit" },
+        { query: "limit=", expectedField: "limit" },
+        { query: "limit=10&limit=20", expectedField: "limit" },
+        { query: "limit=99999999999999999999", expectedField: "limit" },
+        { query: "date=2026-02-29", expectedField: "date" },
+        { query: "date=2026-04-31", expectedField: "date" },
+        { query: "date=not-a-date", expectedField: "date" },
+        { query: "date=", expectedField: "date" },
+        { query: "date=2026-10-15&date=2026-10-14", expectedField: "date" },
+        { query: "slot=ALL", expectedField: "slot" },
+        { query: "slot=Before%20bed", expectedField: "slot" },
+        { query: "slot=", expectedField: "slot" },
+        { query: "slot=After%20lunch&slot=After%20dinner", expectedField: "slot" },
+        { query: "offset=10" },
+        { query: "sort=asc" },
+        { query: `userId=${user.id}` },
+        { query: "page[0]=1" },
+        { query: "__proto__=1" },
+      ];
+
+      for (const testCase of invalidCases) {
+        const res = await request(app)
+          .get(`/api/readings?${testCase.query}`)
+          .set("Cookie", user.cookie);
+        expect(res.status, testCase.query).toBe(400);
+        expect(res.body.error.code, testCase.query).toBe("VALIDATION_ERROR");
+        if (testCase.expectedField) {
+          expect(res.body.error.field, testCase.query).toBe(
+            testCase.expectedField
+          );
+        }
+      }
+    });
+
+    it("applies date and slot filters across multiple pages and isolates totals across users", async () => {
+      const app = buildApp({ now: () => new Date("2026-10-25T06:00:00.000Z") });
+      const userA = await registerUser(app, "filter-a@example.com", "User A");
+      const userB = await registerUser(app, "filter-b@example.com", "User B");
+
+      // User A: 14 days with Morning (fasting) + After lunch on day 0 and day 5.
+      const userAEntries: Array<{
+        date: string;
+        slot: (typeof READING_SLOTS)[number];
+        glucoseValue: number;
+      }> = [];
+      for (let i = 0; i < 14; i++) {
+        const date = formatDayOffset(2026, 10, 20, i);
+        userAEntries.push({
+          date,
+          slot: "Morning (fasting)",
+          glucoseValue: 90 + i,
+        });
+        if (i === 0 || i === 5) {
+          userAEntries.push({
+            date,
+            slot: "After lunch",
+            glucoseValue: 135 + i,
+          });
+        }
+      }
+      await seedReadingsBatch(userA.id, userAEntries);
+
+      // User B: overlapping dates & slots that must never leak into User A's results or totals.
+      const userBEntries: Array<{
+        date: string;
+        slot: (typeof READING_SLOTS)[number];
+        glucoseValue: number;
+      }> = [];
+      for (let i = 0; i < 8; i++) {
+        const date = formatDayOffset(2026, 10, 20, i);
+        userBEntries.push({
+          date,
+          slot: "Morning (fasting)",
+          glucoseValue: 220 + i,
+        });
+        userBEntries.push({
+          date,
+          slot: "After dinner",
+          glucoseValue: 240 + i,
+        });
+      }
+      await seedReadingsBatch(userB.id, userBEntries);
+
+      // Filter User A by slot across 2 pages (14 matching items, total unfiltered = 16).
+      const slotPage1 = await request(app)
+        .get(
+          `/api/readings?page=1&limit=10&slot=${encodeURIComponent("Morning (fasting)")}`
+        )
+        .set("Cookie", userA.cookie);
+      expect(slotPage1.status).toBe(200);
+      expect(slotPage1.body.pagination).toEqual({
+        page: 1,
+        limit: 10,
+        total: 14,
+        totalPages: 2,
+      });
+      expect(slotPage1.body.readings).toHaveLength(10);
+      expect(
+        slotPage1.body.readings.every(
+          (r: { userId: string; slot: string }) =>
+            r.userId === userA.id && r.slot === "Morning (fasting)"
+        )
+      ).toBe(true);
+      expect(slotPage1.body.readings[0].date).toBe("2026-10-20");
+      expect(slotPage1.body.readings[9].date).toBe("2026-10-11");
+
+      const slotPage2 = await request(app)
+        .get(
+          `/api/readings?page=2&limit=10&slot=${encodeURIComponent("Morning (fasting)")}`
+        )
+        .set("Cookie", userA.cookie);
+      expect(slotPage2.status).toBe(200);
+      expect(slotPage2.body.pagination).toEqual({
+        page: 2,
+        limit: 10,
+        total: 14,
+        totalPages: 2,
+      });
+      expect(
+        slotPage2.body.readings.map((r: { date: string }) => r.date)
+      ).toEqual(["2026-10-10", "2026-10-09", "2026-10-08", "2026-10-07"]);
+
+      // Filter by date for User A on 2026-10-20 (should exclude User B's After dinner reading on same date).
+      const dateFiltered = await request(app)
+        .get("/api/readings?page=1&limit=10&date=2026-10-20")
+        .set("Cookie", userA.cookie);
+      expect(dateFiltered.status).toBe(200);
+      expect(dateFiltered.body.pagination).toEqual({
+        page: 1,
+        limit: 10,
+        total: 2,
+        totalPages: 1,
+      });
+      expect(
+        dateFiltered.body.readings.map((r: { slot: string; userId: string }) => [
+          r.userId,
+          r.slot,
+        ])
+      ).toEqual([
+        [userA.id, "Morning (fasting)"],
+        [userA.id, "After lunch"],
+      ]);
+
+      // Combined date + slot filter matching 1 record.
+      const combined = await request(app)
+        .get(
+          `/api/readings?page=1&limit=10&date=2026-10-15&slot=${encodeURIComponent("After lunch")}`
+        )
+        .set("Cookie", userA.cookie);
+      expect(combined.status).toBe(200);
+      expect(combined.body.pagination).toEqual({
+        page: 1,
+        limit: 10,
+        total: 1,
+        totalPages: 1,
+      });
+      expect(combined.body.readings).toHaveLength(1);
+      expect(combined.body.readings[0]).toMatchObject({
+        userId: userA.id,
+        date: "2026-10-15",
+        slot: "After lunch",
+        glucoseValue: 140,
+      });
+
+      // User B sees only User B's count and items.
+      const userBList = await request(app)
+        .get("/api/readings?page=1&limit=10")
+        .set("Cookie", userB.cookie);
+      expect(userBList.status).toBe(200);
+      expect(userBList.body.pagination).toEqual({
+        page: 1,
+        limit: 10,
+        total: 16,
+        totalPages: 2,
+      });
+      expect(
+        userBList.body.readings.every(
+          (r: { userId: string }) => r.userId === userB.id
+        )
+      ).toBe(true);
+    });
+
+    it("keeps count and page rows consistent under concurrent writes and keeps filter values out of logs", async () => {
+      const { stream, readLogs } = createMemoryLogStream();
+      const app = buildApp({
+        logLevel: "info",
+        stream,
+        now: () => new Date("2026-10-25T06:00:00.000Z"),
+      });
+      const user = await registerUser(app, "concurrent-read@example.com");
+
+      await seedReadingsBatch(user.id, [
+        { date: "2026-10-01", slot: "Morning (fasting)", glucoseValue: 95 },
+        { date: "2026-10-02", slot: "Morning (fasting)", glucoseValue: 96 },
+        { date: "2026-10-03", slot: "Morning (fasting)", glucoseValue: 97 },
+        { date: "2026-10-04", slot: "Morning (fasting)", glucoseValue: 98 },
+        { date: "2026-10-05", slot: "Morning (fasting)", glucoseValue: 99 },
+        { date: "2026-10-06", slot: "Morning (fasting)", glucoseValue: 100 },
+      ]);
+
+      const writes = [
+        request(app)
+          .post("/api/readings")
+          .set("Origin", ALLOWED_ORIGIN)
+          .set("Cookie", user.cookie)
+          .send({
+            date: "2026-10-07",
+            slot: "Morning (fasting)",
+            glucoseValue: 511,
+          }),
+        request(app)
+          .post("/api/readings")
+          .set("Origin", ALLOWED_ORIGIN)
+          .set("Cookie", user.cookie)
+          .send({
+            date: "2026-10-08",
+            slot: "Morning (fasting)",
+            glucoseValue: 512,
+          }),
+      ];
+
+      const reads = Array.from({ length: 6 }, () =>
+        request(app)
+          .get(
+            `/api/readings?page=2&limit=5&slot=${encodeURIComponent("Morning (fasting)")}`
+          )
+          .set("Cookie", user.cookie)
+      );
+
+      const responses = await Promise.all([...writes, ...reads]);
+      for (const res of responses.slice(2)) {
+        expect(res.status).toBe(200);
+        const { readings: rows, pagination } = res.body as {
+          readings: Array<{ date: string }>;
+          pagination: {
+            page: number;
+            limit: number;
+            total: number;
+            totalPages: number;
+          };
+        };
+
+        expect(pagination.page).toBe(2);
+        expect(pagination.limit).toBe(5);
+        expect(pagination.totalPages).toBe(Math.ceil(pagination.total / 5));
+        expect(rows).toHaveLength(pagination.total - 5);
+      }
+
+      const rawLogs = readLogs();
+      expect(rawLogs).not.toContain("511");
+      expect(rawLogs).not.toContain("512");
+      expect(rawLogs).not.toContain("Morning (fasting)");
+    });
+  });
 });

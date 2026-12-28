@@ -2,6 +2,9 @@ import type { Request, Response } from "express";
 import { AppError } from "../../lib/errors.js";
 import {
   createReadingSchema,
+  DEFAULT_READINGS_LIMIT,
+  DEFAULT_READINGS_PAGE,
+  listReadingsQuerySchema,
   readingParamsSchema,
   updateReadingSchema,
 } from "./readings.schema.js";
@@ -32,7 +35,24 @@ export function createReadingsController(readingsService: ReadingsService) {
 
   async function list(req: Request, res: Response): Promise<void> {
     const userId = requireUserId(req);
-    const readings = await readingsService.listReadings(userId);
+    const query = listReadingsQuerySchema.parse(req.query);
+    const filters = {
+      ...(query.date !== undefined ? { date: query.date } : {}),
+      ...(query.slot !== undefined ? { slot: query.slot } : {}),
+    };
+
+    if (query.page !== undefined || query.limit !== undefined) {
+      const result = await readingsService.listReadingsPaginated(userId, {
+        ...filters,
+        page: query.page ?? DEFAULT_READINGS_PAGE,
+        limit: query.limit ?? DEFAULT_READINGS_LIMIT,
+      });
+
+      res.status(200).json(result);
+      return;
+    }
+
+    const readings = await readingsService.listReadings(userId, filters);
 
     res.status(200).json({ readings });
   }

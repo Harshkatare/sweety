@@ -20,6 +20,28 @@ export interface ReadingsServiceOptions {
   readonly now?: () => Date;
 }
 
+export interface ReadingListFilters {
+  readonly date?: string;
+  readonly slot?: ReadingSlot;
+}
+
+export interface PaginatedReadingsQuery extends ReadingListFilters {
+  readonly page: number;
+  readonly limit: number;
+}
+
+export interface PaginationMetadata {
+  readonly page: number;
+  readonly limit: number;
+  readonly total: number;
+  readonly totalPages: number;
+}
+
+export interface PaginatedReadingsResult {
+  readonly readings: ReadingRow[];
+  readonly pagination: PaginationMetadata;
+}
+
 function notFoundError(): AppError {
   return new AppError({
     statusCode: 404,
@@ -153,12 +175,72 @@ export function createReadingsService(options: ReadingsServiceOptions) {
     }
   }
 
-  async function listReadings(userId: string): Promise<ReadingRow[]> {
+  function buildListWhereClause(
+    userId: string,
+    filters: ReadingListFilters = {}
+  ) {
+    const conditions = [eq(readings.userId, userId)];
+    if (filters.date !== undefined) {
+      conditions.push(eq(readings.date, filters.date));
+    }
+    if (filters.slot !== undefined) {
+      conditions.push(eq(readings.slot, filters.slot));
+    }
+    return and(...conditions);
+  }
+
+  async function listReadings(
+    userId: string,
+    filters: ReadingListFilters = {}
+  ): Promise<ReadingRow[]> {
     return db
       .select(readingColumns)
       .from(readings)
-      .where(eq(readings.userId, userId))
+      .where(buildListWhereClause(userId, filters))
       .orderBy(desc(readings.date), asc(readings.slot));
+  }
+
+  async function listReadingsPaginated(
+    userId: string,
+    query: PaginatedReadingsQuery
+  ): Promise<PaginatedReadingsResult> {
+    const whereClause = buildListWhereClause(userId, query);
+    const offset = (query.page - 1) * query.limit;
+
+    // Run count and page query under one read-only repeatable-read snapshot so concurrent writes cannot skew totals vs rows.
+    return db.transaction(
+      async (tx) => {
+        const [countRow] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(readings)
+          .where(whereClause);
+
+        const total = countRow?.count ?? 0;
+        const totalPages = total === 0 ? 0 : Math.ceil(total / query.limit);
+
+        const rows = await tx
+          .select(readingColumns)
+          .from(readings)
+          .where(whereClause)
+          .orderBy(desc(readings.date), asc(readings.slot))
+          .limit(query.limit)
+          .offset(offset);
+
+        return {
+          readings: rows,
+          pagination: {
+            page: query.page,
+            limit: query.limit,
+            total,
+            totalPages,
+          },
+        };
+      },
+      {
+        isolationLevel: "repeatable read",
+        accessMode: "read only",
+      }
+    );
   }
 
   async function getReadingById(
@@ -264,6 +346,7 @@ export function createReadingsService(options: ReadingsServiceOptions) {
   return {
     createReading,
     listReadings,
+    listReadingsPaginated,
     getReadingById,
     updateReading,
     deleteReading,
