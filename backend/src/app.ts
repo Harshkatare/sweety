@@ -23,6 +23,8 @@ import { createAuthRouter } from "./modules/auth/auth.routes.js";
 import { createAuthService } from "./modules/auth/auth.service.js";
 import { createReadingsRouter } from "./modules/readings/readings.routes.js";
 import { createReadingsService } from "./modules/readings/readings.service.js";
+import { createReportsRouter } from "./modules/reports/reports.routes.js";
+import { createReportsService } from "./modules/reports/reports.service.js";
 
 export interface CreateAppOptions {
   readonly corsOrigins: readonly string[];
@@ -114,6 +116,10 @@ export function createApp(options: CreateAppOptions): Express {
       db: options.db,
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
+    const reportsService = createReportsService({
+      db: options.db,
+      ...(options.now !== undefined ? { now: options.now } : {}),
+    });
 
     app.use(
       "/api/auth",
@@ -129,6 +135,14 @@ export function createApp(options: CreateAppOptions): Express {
       "/api/readings",
       createReadingsRouter({
         readingsService,
+        requireAuth,
+      })
+    );
+
+    app.use(
+      "/api/reports",
+      createReportsRouter({
+        reportsService,
         requireAuth,
       })
     );
