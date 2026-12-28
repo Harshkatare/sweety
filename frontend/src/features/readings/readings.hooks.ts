@@ -4,12 +4,17 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { isApiError } from "../../lib/api/errors";
 import { authKeys, privateKeys } from "../../lib/query/client";
+import {
+  getSessionEpoch,
+  handleSessionScopedUnauthorized,
+  isSessionEpochCurrent,
+  runSessionScopedQuery,
+} from "../../lib/query/sessionLifecycle";
+import type { PublicUser } from "../auth/auth.types";
 import {
   createReading,
   deleteReading,
-  fetchDailyReport,
   getReadingById,
   listReadings,
   updateReading,
@@ -20,13 +25,20 @@ import type {
   UpdateReadingInput,
 } from "./readings.types";
 
-async function handlePotentialSessionLoss(
+export { useDailyReportQuery } from "../reports/reports.hooks";
+
+function isActiveSessionForUser(
   queryClient: QueryClient,
-  error: unknown
-): Promise<void> {
-  if (isApiError(error) && error.status === 401) {
-    await queryClient.invalidateQueries({ queryKey: authKeys.session() });
+  userId: string,
+  originEpoch: number | undefined
+): boolean {
+  if (!isSessionEpochCurrent(queryClient, originEpoch)) {
+    return false;
   }
+  const currentUser = queryClient.getQueryData<PublicUser | null>(
+    authKeys.session()
+  );
+  return currentUser?.id === userId;
 }
 
 export async function invalidateReadingCaches(
@@ -59,14 +71,8 @@ export function useReadingsListQuery(userId: string) {
 
   return useQuery({
     queryKey: privateKeys.readings(userId),
-    queryFn: async ({ signal }) => {
-      try {
-        return await listReadings(signal);
-      } catch (error) {
-        await handlePotentialSessionLoss(queryClient, error);
-        throw error;
-      }
-    },
+    queryFn: ({ signal }) =>
+      runSessionScopedQuery(queryClient, () => listReadings(signal)),
   });
 }
 
@@ -81,46 +87,35 @@ export function useReadingDetailQuery(
     queryKey: privateKeys.readingDetail(userId, readingId ?? ""),
     enabled: Boolean(readingId),
     ...(initialReading !== undefined ? { initialData: initialReading } : {}),
-    queryFn: async ({ signal }) => {
-      try {
-        return await getReadingById(readingId!, signal);
-      } catch (error) {
-        await handlePotentialSessionLoss(queryClient, error);
-        throw error;
-      }
-    },
+    queryFn: ({ signal }) =>
+      runSessionScopedQuery(queryClient, () =>
+        getReadingById(readingId!, signal)
+      ),
   });
 }
 
-export function useDailyReportQuery(userId: string, date: string) {
-  const queryClient = useQueryClient();
-
-  return useQuery({
-    queryKey: privateKeys.dailyReport(userId, date),
-    queryFn: async ({ signal }) => {
-      try {
-        return await fetchDailyReport(date, signal);
-      } catch (error) {
-        await handlePotentialSessionLoss(queryClient, error);
-        throw error;
-      }
-    },
-  });
+interface SessionMutationContext {
+  readonly originEpoch: number;
 }
 
 export function useCreateReadingMutation(userId: string) {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: (input: CreateReadingInput) => createReading(input),
-    onSuccess: async (created) => {
+  return useMutation<Reading, unknown, CreateReadingInput, SessionMutationContext>({
+    mutationFn: (input) => createReading(input),
+    onMutate: () => ({ originEpoch: getSessionEpoch(queryClient) }),
+    onSuccess: async (created, _variables, context) => {
+      if (!isActiveSessionForUser(queryClient, userId, context?.originEpoch)) {
+        return;
+      }
       queryClient.setQueryData(
         privateKeys.readingDetail(userId, created.id),
         created
       );
       await invalidateReadingCaches(queryClient, userId);
     },
-    onError: (error) => handlePotentialSessionLoss(queryClient, error),
+    onError: (error, _variables, context) =>
+      handleSessionScopedUnauthorized(queryClient, context?.originEpoch, error),
   });
 }
 
@@ -132,10 +127,18 @@ export interface UpdateReadingVariables {
 export function useUpdateReadingMutation(userId: string) {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: ({ id, input }: UpdateReadingVariables) =>
-      updateReading(id, input),
-    onSuccess: async (updated) => {
+  return useMutation<
+    Reading,
+    unknown,
+    UpdateReadingVariables,
+    SessionMutationContext
+  >({
+    mutationFn: ({ id, input }) => updateReading(id, input),
+    onMutate: () => ({ originEpoch: getSessionEpoch(queryClient) }),
+    onSuccess: async (updated, _variables, context) => {
+      if (!isActiveSessionForUser(queryClient, userId, context?.originEpoch)) {
+        return;
+      }
       queryClient.setQueryData(
         privateKeys.readingDetail(userId, updated.id),
         updated
@@ -144,21 +147,27 @@ export function useUpdateReadingMutation(userId: string) {
         readingId: updated.id,
       });
     },
-    onError: (error) => handlePotentialSessionLoss(queryClient, error),
+    onError: (error, _variables, context) =>
+      handleSessionScopedUnauthorized(queryClient, context?.originEpoch, error),
   });
 }
 
 export function useDeleteReadingMutation(userId: string) {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: (id: string) => deleteReading(id),
-    onSuccess: async (_data, deletedId) => {
+  return useMutation<void, unknown, string, SessionMutationContext>({
+    mutationFn: (id) => deleteReading(id),
+    onMutate: () => ({ originEpoch: getSessionEpoch(queryClient) }),
+    onSuccess: async (_data, deletedId, context) => {
+      if (!isActiveSessionForUser(queryClient, userId, context?.originEpoch)) {
+        return;
+      }
       await invalidateReadingCaches(queryClient, userId, {
         readingId: deletedId,
         removeDetail: true,
       });
     },
-    onError: (error) => handlePotentialSessionLoss(queryClient, error),
+    onError: (error, _variables, context) =>
+      handleSessionScopedUnauthorized(queryClient, context?.originEpoch, error),
   });
 }

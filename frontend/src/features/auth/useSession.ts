@@ -1,5 +1,18 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { authKeys, clearPrivateQueries } from "../../lib/query/client";
+import {
+  broadcastSessionChange,
+  bumpSessionEpoch,
+  getSessionEpoch,
+  isSessionEpochCurrent,
+  subscribeToCrossTabSessionChanges,
+} from "../../lib/query/sessionLifecycle";
 import {
   fetchCurrentUser,
   loginUser,
@@ -22,14 +35,41 @@ export type SessionState =
       readonly retry: () => void;
     };
 
+/**
+ * Listens for cross-tab session transitions, immediately clears stale private views/cache,
+ * and revalidates the actual cookie session via /api/auth/me.
+ */
+export function useCrossTabSessionSync(): void {
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    return subscribeToCrossTabSessionChanges(queryClient, () => {
+      bumpSessionEpoch(queryClient);
+      void clearPrivateQueries(queryClient);
+      void queryClient.resetQueries({ queryKey: authKeys.session() });
+    });
+  }, [queryClient]);
+}
+
 export function useSession(): SessionState {
   const queryClient = useQueryClient();
 
   const query = useQuery({
     queryKey: authKeys.session(),
     queryFn: async ({ signal }) => {
-      const user = await fetchCurrentUser(signal);
-      if (user === null) {
+      let requestEpoch = getSessionEpoch(queryClient);
+      let user = await fetchCurrentUser(signal);
+
+      // Re-fetch if a login, logout, or cross-tab session change superseded this check mid-flight.
+      while (getSessionEpoch(queryClient) !== requestEpoch) {
+        if (signal.aborted) {
+          throw new DOMException("Session check superseded.", "AbortError");
+        }
+        requestEpoch = getSessionEpoch(queryClient);
+        user = await fetchCurrentUser(signal);
+      }
+
+      if (user === null && getSessionEpoch(queryClient) === requestEpoch) {
         await clearPrivateQueries(queryClient);
       }
       return user;
@@ -57,45 +97,63 @@ export function useSession(): SessionState {
   return { status: "unauthenticated" };
 }
 
-async function setAuthenticatedSession(
-  queryClient: ReturnType<typeof useQueryClient>,
-  user: PublicUser
+interface AuthMutationContext {
+  readonly originEpoch: number;
+}
+
+/**
+ * Applies a confirmed auth mutation result when still current, or reconciles via /api/auth/me
+ * when superseded mid-flight (since the HTTP response's Set-Cookie may have changed the session).
+ */
+async function completeAuthMutation(
+  queryClient: QueryClient,
+  originEpoch: number | undefined,
+  nextUser: PublicUser | null
 ): Promise<void> {
-  const previous = queryClient.getQueryData<PublicUser | null>(
-    authKeys.session()
-  );
-  if (previous && previous.id !== user.id) {
+  if (!isSessionEpochCurrent(queryClient, originEpoch)) {
+    bumpSessionEpoch(queryClient);
+    void queryClient.resetQueries({ queryKey: authKeys.session() });
     await clearPrivateQueries(queryClient);
+    broadcastSessionChange(queryClient);
+    return;
   }
-  queryClient.setQueryData(authKeys.session(), user);
+
+  bumpSessionEpoch(queryClient);
+  await queryClient.cancelQueries({ queryKey: authKeys.session() });
+  await clearPrivateQueries(queryClient);
+  queryClient.setQueryData(authKeys.session(), nextUser);
+  broadcastSessionChange(queryClient);
 }
 
 export function useLoginMutation() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: (payload: LoginPayload) => loginUser(payload),
-    onSuccess: (user) => setAuthenticatedSession(queryClient, user),
+  return useMutation<PublicUser, unknown, LoginPayload, AuthMutationContext>({
+    mutationFn: (payload) => loginUser(payload),
+    onMutate: () => ({ originEpoch: getSessionEpoch(queryClient) }),
+    onSuccess: (user, _variables, context) =>
+      completeAuthMutation(queryClient, context?.originEpoch, user),
   });
 }
 
 export function useRegisterMutation() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: (payload: RegisterPayload) => registerUser(payload),
-    onSuccess: (user) => setAuthenticatedSession(queryClient, user),
+  return useMutation<PublicUser, unknown, RegisterPayload, AuthMutationContext>({
+    mutationFn: (payload) => registerUser(payload),
+    onMutate: () => ({ originEpoch: getSessionEpoch(queryClient) }),
+    onSuccess: (user, _variables, context) =>
+      completeAuthMutation(queryClient, context?.originEpoch, user),
   });
 }
 
 export function useLogoutMutation() {
   const queryClient = useQueryClient();
 
-  return useMutation({
+  return useMutation<void, unknown, void, AuthMutationContext>({
     mutationFn: () => logoutUser(),
-    onSuccess: async () => {
-      await clearPrivateQueries(queryClient);
-      queryClient.setQueryData(authKeys.session(), null);
-    },
+    onMutate: () => ({ originEpoch: getSessionEpoch(queryClient) }),
+    onSuccess: (_data, _variables, context) =>
+      completeAuthMutation(queryClient, context?.originEpoch, null),
   });
 }

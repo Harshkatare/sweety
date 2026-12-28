@@ -1,6 +1,26 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+  ).filter(
+    (element) =>
+      !element.hasAttribute("disabled") &&
+      element.getAttribute("tabindex") !== "-1" &&
+      !element.closest("[hidden], [inert], [aria-hidden='true']")
+  );
+}
+
 export interface ModalDialogProps {
   readonly isOpen: boolean;
   readonly onClose: () => void;
@@ -35,7 +55,7 @@ export function ModalDialog({
 
     const focusTimer = window.setTimeout(() => {
       const firstInput = panelRef.current?.querySelector<HTMLElement>(
-        "input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([data-dialog-close])"
+        "input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]):not([data-dialog-close])"
       );
       if (firstInput) {
         firstInput.focus();
@@ -46,7 +66,9 @@ export function ModalDialog({
 
     return () => {
       window.clearTimeout(focusTimer);
-      previousFocusRef.current?.focus();
+      if (previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus();
+      }
     };
   }, [isOpen]);
 
@@ -56,9 +78,44 @@ export function ModalDialog({
     }
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !isBusy) {
+      if (event.key === "Escape") {
+        if (!isBusy) {
+          event.preventDefault();
+          onClose();
+        }
+        return;
+      }
+
+      if (event.key !== "Tab" || !panelRef.current) {
+        return;
+      }
+
+      const panel = panelRef.current;
+      const focusables = getFocusableElements(panel);
+      if (focusables.length === 0) {
         event.preventDefault();
-        onClose();
+        panel.focus();
+        return;
+      }
+
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const active = document.activeElement;
+
+      if (!panel.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+
+      if (event.shiftKey) {
+        if (active === first || active === panel) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last) {
+        event.preventDefault();
+        first.focus();
       }
     }
 

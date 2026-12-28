@@ -17,6 +17,10 @@ export const privateKeys = {
   reports: (userId: string) => ["private", userId, "reports"] as const,
   dailyReport: (userId: string, date: string) =>
     ["private", userId, "reports", "daily", date] as const,
+  monthToDateReport: (userId: string, date: string) =>
+    ["private", userId, "reports", "month-to-date", date] as const,
+  previousMonthReport: (userId: string, date: string) =>
+    ["private", userId, "reports", "previous-month", date] as const,
 };
 
 /**

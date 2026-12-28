@@ -5,8 +5,10 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../../App";
 import { getTodayIST, shiftCalendarDate } from "../../lib/date/ist";
-import { createAppQueryClient, privateKeys } from "../../lib/query/client";
+import { authKeys, createAppQueryClient, privateKeys } from "../../lib/query/client";
+import { bumpSessionEpoch } from "../../lib/query/sessionLifecycle";
 import type { PublicUser } from "../auth/auth.types";
+import { useCreateReadingMutation } from "./readings.hooks";
 import type { DailyReport, Reading } from "./readings.types";
 
 const SAMPLE_USER: PublicUser = {
@@ -483,5 +485,273 @@ describe("M4.2 Dashboard and Readings", () => {
       await screen.findByText("Unable to load readings")
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("displays unavailable state rather than 0/4 when Overview daily report request fails", async () => {
+    const todayIst = getTodayIST();
+    let shouldFail = true;
+    const queryClient = createAppQueryClient();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/auth/me") {
+          return jsonResponse({ user: SAMPLE_USER }, 200);
+        }
+        if (url === "/api/readings") {
+          return jsonResponse({ readings: [] }, 200);
+        }
+        if (url.startsWith("/api/reports/daily")) {
+          if (shouldFail) {
+            return jsonResponse(
+              { error: { code: "INTERNAL_ERROR", message: "DB error" } },
+              500
+            );
+          }
+          return jsonResponse(
+            {
+              report: {
+                type: "daily",
+                selectedDate: todayIst,
+                startDate: todayIst,
+                endDate: todayIst,
+                unit: "mg/dL",
+                highest: null,
+                lowest: null,
+                average: null,
+                count: 0,
+                readings: [],
+              },
+            },
+            200
+          );
+        }
+        return jsonResponse({}, 404);
+      })
+    );
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText("— / 4")).toBeInTheDocument();
+    expect(screen.getByText("Unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("0 / 4")).not.toBeInTheDocument();
+
+    // Retry succeeds -> now shows true 0 / 4
+    shouldFail = false;
+    await user.click(screen.getAllByRole("button", { name: "Retry" })[0]!);
+    expect(await screen.findByText("0 / 4")).toBeInTheDocument();
+  });
+
+  it("traps Tab and Shift+Tab keyboard focus inside reading form and delete confirmation dialogs", async () => {
+    const todayIst = getTodayIST();
+    const initialReading: Reading = {
+      id: "r-focus-1",
+      userId: SAMPLE_USER.id,
+      date: todayIst,
+      slot: "Morning (fasting)",
+      glucoseValue: 105,
+      createdAt: "2026-12-28T01:00:00.000Z",
+      updatedAt: "2026-12-28T01:00:00.000Z",
+    };
+
+    renderWithApi("/readings", [initialReading]);
+    const user = userEvent.setup();
+
+    const addButton = await screen.findByRole("button", {
+      name: "Add reading",
+    });
+    addButton.focus();
+    await user.click(addButton);
+
+    const formDialog = await screen.findByRole("dialog", {
+      name: "Add reading",
+    });
+    const saveButton = within(formDialog).getByRole("button", {
+      name: "Save reading",
+    });
+    const closeButton = within(formDialog).getByRole("button", {
+      name: "Close dialog",
+    });
+
+    // Forward Tab from last control wraps to first control inside modal
+    saveButton.focus();
+    await user.tab();
+    expect(document.activeElement).toBe(closeButton);
+
+    // Reverse Shift+Tab from first control wraps back to last control inside modal
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(saveButton);
+
+    // Escape closes dialog and restores trigger focus
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(addButton);
+
+    // Verify DeleteReadingDialog focus containment as well
+    await user.click(
+      screen.getByRole("button", {
+        name: `Delete Morning (fasting) reading on ${todayIst}`,
+      })
+    );
+    const deleteDialog = await screen.findByRole("dialog", {
+      name: "Delete reading",
+    });
+    const deleteBtn = within(deleteDialog).getByRole("button", {
+      name: "Delete reading",
+    });
+    const deleteCloseBtn = within(deleteDialog).getByRole("button", {
+      name: "Close dialog",
+    });
+
+    deleteBtn.focus();
+    await user.tab();
+    expect(document.activeElement).toBe(deleteCloseBtn);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(deleteBtn);
+  });
+
+  it("ignores delayed mutation callbacks after logout and login as another user or re-login as the same user", async () => {
+    const USER_A: PublicUser = {
+      ...SAMPLE_USER,
+      id: "user-A",
+      name: "Alpha",
+    };
+    const USER_B: PublicUser = {
+      ...SAMPLE_USER,
+      id: "user-B",
+      name: "Beta",
+    };
+
+    const pendingCreates: ((res: Response) => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        return new Promise<Response>((resolve) => {
+          pendingCreates.push(resolve);
+        });
+      })
+    );
+
+    const queryClient = createAppQueryClient();
+    queryClient.setQueryData(authKeys.session(), USER_A);
+
+    function MutationHarness({ userId }: { readonly userId: string }) {
+      const mutation = useCreateReadingMutation(userId);
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            mutation.mutate({
+              date: "2026-12-28",
+              slot: "Morning (fasting)",
+              glucoseValue: 111,
+            })
+          }
+        >
+          Trigger create
+        </button>
+      );
+    }
+
+    const user = userEvent.setup();
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MutationHarness userId={USER_A.id} />
+      </QueryClientProvider>
+    );
+
+    // Case 1: Start mutation as A -> logout -> login as B -> A's delayed response arrives
+    await user.click(screen.getByRole("button", { name: "Trigger create" }));
+    expect(pendingCreates).toHaveLength(1);
+
+    bumpSessionEpoch(queryClient);
+    queryClient.setQueryData(authKeys.session(), null);
+    queryClient.removeQueries({ queryKey: privateKeys.all });
+    bumpSessionEpoch(queryClient);
+    queryClient.setQueryData(authKeys.session(), USER_B);
+
+    pendingCreates[0]!(
+      jsonResponse(
+        {
+          reading: {
+            id: "delayed-a-1",
+            userId: USER_A.id,
+            date: "2026-12-28",
+            slot: "Morning (fasting)",
+            glucoseValue: 111,
+            createdAt: "2026-12-28T01:00:00.000Z",
+            updatedAt: "2026-12-28T01:00:00.000Z",
+          },
+        },
+        201
+      )
+    );
+
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryData(
+          privateKeys.readingDetail(USER_A.id, "delayed-a-1")
+        )
+      ).toBeUndefined();
+    });
+    expect(
+      queryClient.getQueryData(
+        privateKeys.readingDetail(USER_B.id, "delayed-a-1")
+      )
+    ).toBeUndefined();
+
+    // Case 2: Start mutation as A -> logout -> re-login as A -> old A mutation resolves later
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <MutationHarness userId={USER_A.id} />
+      </QueryClientProvider>
+    );
+    bumpSessionEpoch(queryClient);
+    queryClient.setQueryData(authKeys.session(), USER_A);
+
+    await user.click(screen.getByRole("button", { name: "Trigger create" }));
+    expect(pendingCreates).toHaveLength(2);
+
+    // Logout and login again as A (new session epoch)
+    bumpSessionEpoch(queryClient);
+    queryClient.setQueryData(authKeys.session(), null);
+    queryClient.removeQueries({ queryKey: privateKeys.all });
+    bumpSessionEpoch(queryClient);
+    queryClient.setQueryData(authKeys.session(), USER_A);
+
+    pendingCreates[1]!(
+      jsonResponse(
+        {
+          reading: {
+            id: "delayed-a-2",
+            userId: USER_A.id,
+            date: "2026-12-28",
+            slot: "Morning (fasting)",
+            glucoseValue: 112,
+            createdAt: "2026-12-28T01:00:00.000Z",
+            updatedAt: "2026-12-28T01:00:00.000Z",
+          },
+        },
+        201
+      )
+    );
+
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryData(
+          privateKeys.readingDetail(USER_A.id, "delayed-a-2")
+        )
+      ).toBeUndefined();
+    });
   });
 });

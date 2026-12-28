@@ -86,10 +86,12 @@ export function OverviewPage() {
   const firstAvailableSlot =
     READING_SLOTS.find((slot) => !readingsBySlot.has(slot)) ?? READING_SLOTS[0];
 
-  const previousDelta = computePreviousDayDelta(
-    dailyReport?.average ?? null,
-    previousDailyQuery.data?.average ?? null
-  );
+  const previousDelta = dailyQuery.isError
+    ? null
+    : computePreviousDayDelta(
+        dailyReport?.average ?? null,
+        previousDailyQuery.data?.average ?? null
+      );
 
   const chartSourceReadings =
     chartPeriod === "today" ? dayReadings : (readingsListQuery.data ?? []);
@@ -164,7 +166,9 @@ export function OverviewPage() {
             <p className="mt-0.5 text-2xl font-bold tracking-tight text-ink tabular-nums">
               {dailyQuery.isPending
                 ? "…"
-                : formatAverageMgDl(dailyReport?.average ?? null)}
+                : dailyQuery.isError
+                  ? "—"
+                  : formatAverageMgDl(dailyReport?.average ?? null)}
               <span className="ml-1 text-xs font-medium text-ink-muted">
                 mg/dL
               </span>
@@ -187,7 +191,9 @@ export function OverviewPage() {
             <p className="mt-0.5 text-2xl font-bold tracking-tight text-ink tabular-nums">
               {dailyQuery.isPending
                 ? "…"
-                : (dailyReport?.highest ?? "—")}
+                : dailyQuery.isError
+                  ? "—"
+                  : (dailyReport?.highest ?? "—")}
               <span className="ml-1 text-xs font-medium text-ink-muted">
                 mg/dL
               </span>
@@ -204,7 +210,9 @@ export function OverviewPage() {
             <p className="mt-0.5 text-2xl font-bold tracking-tight text-ink tabular-nums">
               {dailyQuery.isPending
                 ? "…"
-                : (dailyReport?.lowest ?? "—")}
+                : dailyQuery.isError
+                  ? "—"
+                  : (dailyReport?.lowest ?? "—")}
               <span className="ml-1 text-xs font-medium text-ink-muted">
                 mg/dL
               </span>
@@ -219,10 +227,18 @@ export function OverviewPage() {
           <div className="min-w-0">
             <p className="text-xs font-medium text-ink-muted">Readings</p>
             <p className="mt-0.5 text-2xl font-bold tracking-tight text-ink tabular-nums">
-              {dailyQuery.isPending ? "…" : `${dailyReport?.count ?? 0} / 4`}
+              {dailyQuery.isPending
+                ? "…"
+                : dailyQuery.isError || !dailyReport
+                  ? "— / 4"
+                  : `${dailyReport.count} / 4`}
             </p>
             <p className="mt-0.5 text-xs text-ink-subtle">
-              {isTodaySelected ? "Today" : selectedDateShort}
+              {dailyQuery.isError
+                ? "Unavailable"
+                : isTodaySelected
+                  ? "Today"
+                  : selectedDateShort}
             </p>
           </div>
         </div>

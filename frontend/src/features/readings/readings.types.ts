@@ -43,19 +43,7 @@ export interface ReadingsListResponse {
   readonly readings: Reading[];
 }
 
-export interface DailyReport {
-  readonly type: "daily";
-  readonly selectedDate: string;
-  readonly startDate: string;
-  readonly endDate: string;
-  readonly unit: "mg/dL";
-  readonly highest: number | null;
-  readonly lowest: number | null;
-  readonly average: number | null;
-  readonly count: number;
-  readonly readings: Reading[];
-}
-
-export interface DailyReportResponse {
-  readonly report: DailyReport;
-}
+export type {
+  DailyReport,
+  DailyReportResponse,
+} from "../reports/reports.types";

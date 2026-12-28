@@ -32,13 +32,18 @@ function renderAuthenticatedApp(initialPath = "/") {
           headers: { "content-type": "application/json" },
         });
       }
-      if (url.startsWith("/api/reports/daily")) {
+      if (url.startsWith("/api/reports/")) {
         const parsed = new URL(url, "http://localhost");
         const date = parsed.searchParams.get("date") ?? "2026-12-29";
+        const type = url.includes("/month-to-date")
+          ? "month-to-date"
+          : url.includes("/previous-month")
+            ? "previous-month"
+            : "daily";
         return new Response(
           JSON.stringify({
             report: {
-              type: "daily",
+              type,
               selectedDate: date,
               startDate: date,
               endDate: date,
@@ -47,7 +52,7 @@ function renderAuthenticatedApp(initialPath = "/") {
               lowest: null,
               average: null,
               count: 0,
-              readings: [],
+              ...(type === "daily" ? { readings: [] } : {}),
             },
           }),
           {
@@ -99,12 +104,10 @@ describe("Authenticated application shell and navigation", () => {
       await screen.findByRole("heading", { name: "No readings recorded yet" })
     ).toBeInTheDocument();
 
-    // Navigate to Reports placeholder (M4.3)
+    // Navigate to Reports
     await user.click(screen.getByRole("link", { name: "Reports" }));
     expect(
-      await screen.findByRole("heading", {
-        name: "Glucose Reports (Scheduled for M4.3)",
-      })
+      await screen.findByRole("heading", { name: "Daily report" })
     ).toBeInTheDocument();
   });
 

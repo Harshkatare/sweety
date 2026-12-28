@@ -1,14 +1,17 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { useCrossTabSessionSync } from "./features/auth/useSession";
 import { createAppQueryClient } from "./lib/query/client";
 import { LoginPage } from "./pages/LoginPage";
 import { OverviewPage } from "./pages/OverviewPage";
-import { ReportsPlaceholderPage } from "./pages/PlaceholderPages";
 import { ReadingsPage } from "./pages/ReadingsPage";
 import { RegisterPage } from "./pages/RegisterPage";
+import { ReportsPage } from "./pages/ReportsPage";
 import { GuestOnlyRoute, ProtectedRoute } from "./routes/RouteGuards";
 
 export function AppRoutes() {
+  useCrossTabSessionSync();
+
   return (
     <Routes>
       <Route element={<GuestOnlyRoute />}>
@@ -19,7 +22,7 @@ export function AppRoutes() {
       <Route element={<ProtectedRoute />}>
         <Route path="/" element={<OverviewPage />} />
         <Route path="/readings" element={<ReadingsPage />} />
-        <Route path="/reports" element={<ReportsPlaceholderPage />} />
+        <Route path="/reports" element={<ReportsPage />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />
