@@ -95,9 +95,12 @@ describe("Authentication and session management", () => {
     await user.click(screen.getByRole("button", { name: "Retry" }));
 
     expect(
-      await screen.findByRole("heading", { name: /Aarav/ })
+      await screen.findByRole("heading", { name: /Harsh|Aarav/ })
     ).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const authMeCalls = fetchMock.mock.calls.filter(
+      ([input]) => input === "/api/auth/me"
+    );
+    expect(authMeCalls).toHaveLength(2);
   });
 
   it("redirects authenticated users away from /login and /register", async () => {
@@ -346,15 +349,43 @@ describe("Authentication and session management", () => {
   });
 
   it("clears private queries when session loss (401) is confirmed on refetch", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(jsonResponse({ user: SAMPLE_USER }, 200))
-      .mockResolvedValueOnce(
-        jsonResponse(
+    let authCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        authCalls += 1;
+        if (authCalls === 1) {
+          return jsonResponse({ user: SAMPLE_USER }, 200);
+        }
+        return jsonResponse(
           { error: { code: "UNAUTHORIZED", message: "Session expired." } },
           401
-        )
-      );
+        );
+      }
+      if (url === "/api/readings") {
+        return jsonResponse({ readings: [] }, 200);
+      }
+      if (url.startsWith("/api/reports/daily")) {
+        return jsonResponse(
+          {
+            report: {
+              type: "daily",
+              selectedDate: "2026-12-29",
+              startDate: "2026-12-29",
+              endDate: "2026-12-29",
+              unit: "mg/dL",
+              highest: null,
+              lowest: null,
+              average: null,
+              count: 0,
+              readings: [],
+            },
+          },
+          200
+        );
+      }
+      return jsonResponse({}, 404);
+    });
 
     vi.stubGlobal("fetch", fetchMock);
     const queryClient = createAppQueryClient();

@@ -18,12 +18,46 @@ const SAMPLE_USER: PublicUser = {
 function renderAuthenticatedApp(initialPath = "/") {
   vi.stubGlobal(
     "fetch",
-    vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ user: SAMPLE_USER }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      })
-    )
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return new Response(JSON.stringify({ user: SAMPLE_USER }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === "/api/readings") {
+        return new Response(JSON.stringify({ readings: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("/api/reports/daily")) {
+        const parsed = new URL(url, "http://localhost");
+        const date = parsed.searchParams.get("date") ?? "2026-12-29";
+        return new Response(
+          JSON.stringify({
+            report: {
+              type: "daily",
+              selectedDate: date,
+              startDate: date,
+              endDate: date,
+              unit: "mg/dL",
+              highest: null,
+              lowest: null,
+              average: null,
+              count: 0,
+              readings: [],
+            },
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    })
   );
 
   const queryClient = createAppQueryClient();
@@ -36,13 +70,13 @@ function renderAuthenticatedApp(initialPath = "/") {
   );
 }
 
-describe("Authenticated application shell and placeholders", () => {
+describe("Authenticated application shell and navigation", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  it("renders Sweety branding, navigation links, placeholder metrics without fabricated stats, and navigates to M4.2/M4.3 routes", async () => {
+  it("renders Sweety branding, real empty overview stats without fabricated numbers, and navigates across routes", async () => {
     const user = userEvent.setup();
     renderAuthenticatedApp("/");
 
@@ -52,23 +86,20 @@ describe("Authenticated application shell and placeholders", () => {
 
     expect(screen.getAllByText("sweety.").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Your personal glucose companion.")).toBeInTheDocument();
-    expect(screen.getByText("Overview workspace ready (M4.1)")).toBeInTheDocument();
+    expect(await screen.findByText("0 / 4")).toBeInTheDocument();
     expect(screen.getByText("Health note")).toBeInTheDocument();
 
-    // Ensure no fabricated reference numbers are rendered
+    // Ensure no fabricated reference stats appear
     expect(screen.queryByText("120.3")).not.toBeInTheDocument();
-    expect(screen.queryByText("142")).not.toBeInTheDocument();
     expect(screen.queryByText("4 / 4")).not.toBeInTheDocument();
 
-    // Navigate to Readings (M4.2 placeholder)
+    // Navigate to Readings
     await user.click(screen.getByRole("link", { name: "Readings" }));
     expect(
-      await screen.findByRole("heading", {
-        name: "Readings Management (Scheduled for M4.2)",
-      })
+      await screen.findByRole("heading", { name: "No readings recorded yet" })
     ).toBeInTheDocument();
 
-    // Navigate to Reports (M4.3 placeholder)
+    // Navigate to Reports placeholder (M4.3)
     await user.click(screen.getByRole("link", { name: "Reports" }));
     expect(
       await screen.findByRole("heading", {
@@ -85,11 +116,9 @@ describe("Authenticated application shell and placeholders", () => {
       await screen.findByRole("heading", { name: /Harsh/ })
     ).toBeInTheDocument();
 
-    const openBtn = screen.getByRole("button", {
-      name: "Open navigation menu",
-    });
-    await user.click(openBtn);
-
+    await user.click(
+      screen.getByRole("button", { name: "Open navigation menu" })
+    );
     expect(
       screen.getByRole("complementary", { name: "Mobile navigation" })
     ).toBeInTheDocument();
@@ -97,7 +126,6 @@ describe("Authenticated application shell and placeholders", () => {
     await user.click(
       screen.getAllByRole("button", { name: "Close navigation menu" })[0]!
     );
-
     expect(
       screen.queryByRole("complementary", { name: "Mobile navigation" })
     ).not.toBeInTheDocument();

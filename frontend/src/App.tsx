@@ -3,10 +3,8 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { createAppQueryClient } from "./lib/query/client";
 import { LoginPage } from "./pages/LoginPage";
 import { OverviewPage } from "./pages/OverviewPage";
-import {
-  ReadingsPlaceholderPage,
-  ReportsPlaceholderPage,
-} from "./pages/PlaceholderPages";
+import { ReportsPlaceholderPage } from "./pages/PlaceholderPages";
+import { ReadingsPage } from "./pages/ReadingsPage";
 import { RegisterPage } from "./pages/RegisterPage";
 import { GuestOnlyRoute, ProtectedRoute } from "./routes/RouteGuards";
 
@@ -20,7 +18,7 @@ export function AppRoutes() {
 
       <Route element={<ProtectedRoute />}>
         <Route path="/" element={<OverviewPage />} />
-        <Route path="/readings" element={<ReadingsPlaceholderPage />} />
+        <Route path="/readings" element={<ReadingsPage />} />
         <Route path="/reports" element={<ReportsPlaceholderPage />} />
       </Route>
 
