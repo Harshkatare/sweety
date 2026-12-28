@@ -179,6 +179,85 @@ const portSchema = z
     return portNum;
   });
 
+type DatabaseUrlCheck =
+  | { ok: true; databaseUrl: string }
+  | {
+      ok: false;
+      path: "DATABASE_URL" | "TEST_DATABASE_URL";
+      message: string;
+    };
+
+function checkDatabaseUrls(
+  nodeEnv: NodeEnv,
+  databaseUrl: string | undefined,
+  testDatabaseUrl: string | undefined
+): DatabaseUrlCheck {
+  if (nodeEnv === "test") {
+    if (!testDatabaseUrl) {
+      return {
+        ok: false,
+        path: "TEST_DATABASE_URL",
+        message:
+          "TEST_DATABASE_URL is required when NODE_ENV=test and never falls back to DATABASE_URL",
+      };
+    }
+
+    const testDbName = extractPostgresDatabaseName(testDatabaseUrl);
+    if (testDbName === null) {
+      return {
+        ok: false,
+        path: "TEST_DATABASE_URL",
+        message: "Must be a valid PostgreSQL connection URL including a single database name",
+      };
+    }
+
+    if (testDbName !== REQUIRED_TEST_DB_NAME) {
+      return {
+        ok: false,
+        path: "TEST_DATABASE_URL",
+        message: `Test database name must be exactly "${REQUIRED_TEST_DB_NAME}"`,
+      };
+    }
+
+    if (databaseUrl && testDatabaseUrl === databaseUrl) {
+      return {
+        ok: false,
+        path: "TEST_DATABASE_URL",
+        message: "TEST_DATABASE_URL must not match DATABASE_URL",
+      };
+    }
+
+    return { ok: true, databaseUrl: testDatabaseUrl };
+  }
+
+  if (!databaseUrl) {
+    return {
+      ok: false,
+      path: "DATABASE_URL",
+      message: "DATABASE_URL is required in development and production",
+    };
+  }
+
+  const dbName = extractPostgresDatabaseName(databaseUrl);
+  if (dbName === null) {
+    return {
+      ok: false,
+      path: "DATABASE_URL",
+      message: "Must be a valid PostgreSQL connection URL including a single database name",
+    };
+  }
+
+  if (dbName === REQUIRED_TEST_DB_NAME) {
+    return {
+      ok: false,
+      path: "DATABASE_URL",
+      message: `DATABASE_URL must not target "${REQUIRED_TEST_DB_NAME}" outside test mode`,
+    };
+  }
+
+  return { ok: true, databaseUrl };
+}
+
 const rawEnvSchema = z
   .object({
     NODE_ENV: z.enum(NODE_ENVS).default("development"),
@@ -203,75 +282,62 @@ const rawEnvSchema = z
       });
     }
 
-    if (data.NODE_ENV === "test") {
-      if (!data.TEST_DATABASE_URL) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["TEST_DATABASE_URL"],
-          message:
-            "TEST_DATABASE_URL is required when NODE_ENV=test and never falls back to DATABASE_URL",
-        });
-      } else {
-        const testDbName = extractPostgresDatabaseName(data.TEST_DATABASE_URL);
-        if (testDbName === null) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["TEST_DATABASE_URL"],
-            message: "Must be a valid PostgreSQL connection URL including a single database name",
-          });
-        } else if (testDbName !== REQUIRED_TEST_DB_NAME) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["TEST_DATABASE_URL"],
-            message: `Test database name must be exactly "${REQUIRED_TEST_DB_NAME}"`,
-          });
-        }
-      }
+    const dbCheck = checkDatabaseUrls(
+      data.NODE_ENV,
+      data.DATABASE_URL,
+      data.TEST_DATABASE_URL
+    );
+    if (!dbCheck.ok) {
+      ctx.addIssue({
+        code: "custom",
+        path: [dbCheck.path],
+        message: dbCheck.message,
+      });
+    }
 
-      if (
-        data.DATABASE_URL &&
-        data.TEST_DATABASE_URL &&
-        data.DATABASE_URL === data.TEST_DATABASE_URL
-      ) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["TEST_DATABASE_URL"],
-          message: "TEST_DATABASE_URL must not match DATABASE_URL",
-        });
-      }
-    } else {
-      if (!data.DATABASE_URL) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["DATABASE_URL"],
-          message: "DATABASE_URL is required in development and production",
-        });
-      } else {
-        const dbName = extractPostgresDatabaseName(data.DATABASE_URL);
-        if (dbName === null) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["DATABASE_URL"],
-            message: "Must be a valid PostgreSQL connection URL including a single database name",
-          });
-        } else if (dbName === REQUIRED_TEST_DB_NAME) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["DATABASE_URL"],
-            message: `DATABASE_URL must not target "${REQUIRED_TEST_DB_NAME}" outside test mode`,
-          });
-        }
-      }
-
-      if (data.NODE_ENV === "production" && PLACEHOLDER_SECRETS.has(data.JWT_SECRET.trim())) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["JWT_SECRET"],
-          message: "Placeholder JWT_SECRET values are not allowed in production",
-        });
-      }
+    if (
+      data.NODE_ENV === "production" &&
+      PLACEHOLDER_SECRETS.has(data.JWT_SECRET.trim())
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["JWT_SECRET"],
+        message: "Placeholder JWT_SECRET values are not allowed in production",
+      });
     }
   });
+
+/**
+ * Resolves the active database URL for CLI tooling (such as migrations) without requiring HTTP/auth secrets.
+ */
+export function resolveDatabaseUrl(
+  rawEnv: Record<string, string | undefined> = process.env
+): string {
+  const nodeEnvResult = z
+    .enum(NODE_ENVS)
+    .default("development")
+    .safeParse(rawEnv.NODE_ENV === "" ? undefined : rawEnv.NODE_ENV);
+
+  if (!nodeEnvResult.success) {
+    throw new EnvValidationError(
+      "Invalid environment configuration:\n- NODE_ENV: Must be development, test, or production",
+      ["NODE_ENV"]
+    );
+  }
+
+  const databaseUrl = rawEnv.DATABASE_URL?.trim() || undefined;
+  const testDatabaseUrl = rawEnv.TEST_DATABASE_URL?.trim() || undefined;
+  const dbCheck = checkDatabaseUrls(nodeEnvResult.data, databaseUrl, testDatabaseUrl);
+
+  if (!dbCheck.ok) {
+    throw new EnvValidationError(
+      `Invalid environment configuration:\n- ${dbCheck.path}: ${dbCheck.message}`,
+      [dbCheck.path]
+    );
+  }
+
+  return dbCheck.databaseUrl;
+}
 
 /**
  * Loads the root .env file without overriding already-defined environment variables.

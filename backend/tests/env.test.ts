@@ -6,6 +6,7 @@ import {
   ROOT_ENV_PATH,
   extractPostgresDatabaseName,
   parseEnv,
+  resolveDatabaseUrl,
 } from "../src/config/env.js";
 
 const VALID_SECRET = "a_very_long_test_jwt_secret_at_least_32_characters";
@@ -341,5 +342,36 @@ describe("environment configuration", () => {
     expect(message).not.toContain(secret);
     expect(message).not.toContain(dbPassword);
     expect(message).not.toContain(badUrl);
+  });
+
+  it("resolves environment-appropriate database URLs for migrations without requiring auth secrets", () => {
+    expect(
+      resolveDatabaseUrl({
+        NODE_ENV: "development",
+        DATABASE_URL: DEV_DB_URL,
+      })
+    ).toBe(DEV_DB_URL);
+
+    expect(
+      resolveDatabaseUrl({
+        NODE_ENV: "test",
+        DATABASE_URL: DEV_DB_URL,
+        TEST_DATABASE_URL: TEST_DB_URL,
+      })
+    ).toBe(TEST_DB_URL);
+
+    expect(() =>
+      resolveDatabaseUrl({
+        NODE_ENV: "test",
+        DATABASE_URL: DEV_DB_URL,
+      })
+    ).toThrow(EnvValidationError);
+
+    expect(() =>
+      resolveDatabaseUrl({
+        NODE_ENV: "development",
+        DATABASE_URL: TEST_DB_URL,
+      })
+    ).toThrow(EnvValidationError);
   });
 });

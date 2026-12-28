@@ -1,7 +1,10 @@
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool, type PoolConfig } from "pg";
+import * as schema from "./schema.js";
 
-export type AppDatabase = NodePgDatabase<Record<string, never>> & {
+export type AppSchema = typeof schema;
+
+export type AppDatabase = NodePgDatabase<AppSchema> & {
   $client: Pool;
 };
 
@@ -50,7 +53,7 @@ export function createDatabase(
     options.onPoolError?.(error);
   });
 
-  const db = drizzle(pool);
+  const db = drizzle(pool, { schema });
 
   let closingPromise: Promise<void> | null = null;
   let state: PoolState = "open";
@@ -98,3 +101,5 @@ export function createDatabase(
     close,
   };
 }
+
+export * from "./schema.js";
