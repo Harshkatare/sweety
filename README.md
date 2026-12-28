@@ -2,6 +2,24 @@
 
 Personal blood glucose diary and reporting web application built with TypeScript, React, Express, PostgreSQL, and Drizzle ORM.
 
+## Application Showcase
+
+All screenshots below show synthetic demo data from the seeded `Aarav Mehta (Demo)` account (`pnpm db:seed`), not real patient records.
+
+![Sweety overview dashboard showing today's glucose trend and slot readings](screenshots/Dashboard-Today-Trend.jpg)
+*Overview dashboard (`Today` trend view): daily summary cards, slot breakdown, and quick-report links.*
+
+| Reading History | Month-to-Date Report | Login Page |
+| --- | --- | --- |
+| ![Paginated reading history table with date and slot filters](screenshots/Reading-History.PNG) | ![Month-to-date glucose report summary and trend chart](screenshots/Month-To-Date-Report.PNG) | ![Sign-in page with email and password form](screenshots/Login-Page.PNG) |
+
+Additional views:
+
+- [Overview dashboard (this month trend)](screenshots/Dashboard-Month-Trend.PNG) — `This Month` trend toggle plotting readings from December 1 through December 29, 2026.
+- [Add reading dialog](screenshots/Add-Reading.PNG) — Modal form for adding a reading with date, slot, and `40`–`600 mg/dL` validation.
+- [Daily report](screenshots/Daily-Report.PNG) — Selected day's summary cards, chronological slot list, and daily chart.
+- [Previous month report](screenshots/Previous-Month-Report.PNG) — Prior calendar month summary (`November 2026`) and trend chart.
+
 ## Implemented Capabilities
 
 - **Cookie-based authentication**: Registration, login, logout, session restore via `/api/auth/me`, cross-tab session synchronization, per-IP/per-account rate limiting, and origin validation for state-changing requests.
@@ -229,4 +247,4 @@ All `/api/*` routes set `Cache-Control: no-store`. Authenticated endpoints read 
 
 - Add configurable user timezone support or exact reading timestamps.
 - Back rate limiting with a shared store (e.g., Redis) for multi-instance deployments.
-- Add optional live deployment configuration and demonstration screenshots/recording.
+- Add optional live deployment configuration and a demonstration recording.
