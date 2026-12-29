@@ -2,6 +2,14 @@
 
 Personal blood glucose diary and reporting web application built with TypeScript, React, Express, PostgreSQL, and Drizzle ORM.
 
+## Live Demo
+
+- **Production App**: https://sweety-two-umber.vercel.app
+- **Demo Email**: `demo@sweety.example`
+- **Demo Password**: `sweety-demo-2026`
+
+The demo account (`Aarav Mehta (Demo)`) is pre-seeded with synthetic sample readings across the current and previous calendar months. You can also register a separate account on `/register` for an isolated personal diary.
+
 ## Application Showcase
 
 All screenshots below show synthetic demo data from the seeded `Aarav Mehta (Demo)` account (`pnpm db:seed`), not real patient records.
@@ -34,9 +42,11 @@ Additional views:
 
 ## Technology Stack and Architecture
 
-- **Frontend** (`frontend/`): React 19, TypeScript, Vite 8, Tailwind CSS 4, React Router, TanStack Query, React Hook Form, Zod, Recharts, Lucide React, and Fetch (`credentials: "include"`).
-- **Backend** (`backend/`): Node.js, TypeScript, Express 5, Drizzle ORM, PostgreSQL 16.4, Zod, bcrypt, `jsonwebtoken`, Pino, `express-rate-limit`, Helmet, and CORS.
-- **Architecture**: Modular monolith separated into feature modules (`auth`, `readings`, `reports`) on the backend (`controller -> service -> Drizzle/PostgreSQL`) and feature directories (`auth`, `readings`, `reports`) on the frontend. Frontend requests use relative `/api/...` paths proxied by Vite in local development (`5174 -> 4000`) and by Nginx in full-stack Docker Compose.
+- **Frontend (`frontend/`)**: React 19, TypeScript, Vite 8, Tailwind CSS 4, React Router, TanStack Query, React Hook Form, Zod, Recharts, Lucide React, and Fetch (`credentials: "include"`). Deployed on **Vercel** (`vercel.json`) as a static SPA with client-side fallback routing to `/index.html` and same-origin `/api/:path*` rewrites.
+- **Backend (`backend/`)**: Node.js, TypeScript, Express 5, Drizzle ORM, PostgreSQL, Zod, bcrypt, `jsonwebtoken`, Pino, `express-rate-limit`, Helmet, and CORS. Deployed on **Railway** (`https://sweetybackend-production.up.railway.app`, health check at `/health`).
+- **Database**: **Neon PostgreSQL** in production (`postgresql://...` with versioned Drizzle SQL migrations); `postgres:16.4` via Docker Compose for local development and isolated integration tests.
+- **Architecture**: Modular monolith separated into feature modules (`auth`, `readings`, `reports`) on the backend (`controller -> service -> Drizzle/PostgreSQL`) and feature directories (`auth`, `readings`, `reports`) on the frontend. Frontend requests use relative `/api/...` paths proxied by Vite in local development (`5174 -> 4000`), by Nginx in full-stack Docker Compose, and by Vercel rewrites in production (`https://sweety-two-umber.vercel.app/api/*` -> Railway), keeping `sweety_session` cookies same-origin and host-only (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/api`).
+- **Implemented capabilities beyond the core flow**: Server-side paginated reading history (`page`/`limit`), monthly trend chart (`This Month` toggle and report trend charts), component/integration tests using React Testing Library and Vitest, and a full-stack Docker Compose setup ([compose.app.yml](compose.app.yml)).
 
 ## Prerequisites
 
@@ -158,6 +168,8 @@ pnpm test:frontend
 pnpm build:frontend
 ```
 
+`pnpm test:frontend` runs the Vitest and React Testing Library unit and component integration suite (54 tests across 7 test files). `pnpm test:backend` runs the Vitest and Supertest unit and PostgreSQL integration suite.
+
 ## Full Application Docker Compose
 
 A Compose overlay ([compose.app.yml](compose.app.yml)) adds `migrate`, `backend`, and `frontend` (Nginx) on top of [compose.yml](compose.yml) without altering the database-only workflow (`docker compose up -d`).
@@ -239,12 +251,15 @@ All `/api/*` routes set `Cache-Control: no-store`. Authenticated endpoints read 
 - **Calendar model**: All reading dates and report ranges use `Asia/Kolkata` (IST) calendar dates without time-of-day or per-user timezone settings.
 - **No medical classification**: The `40`–`600 mg/dL` validation rule checks numeric input bounds only; the application does not classify readings or provide clinical recommendations.
 - **Stateless JWT sessions**: Session tokens last 24 hours; logout clears the browser cookie, and cross-tab sync reconciles cookie changes across open tabs, without server-side refresh-token rotation or revocation lists.
-- **Single-instance rate limiting**: Auth throttling (`express-rate-limit`) uses an in-memory store local to the backend process.
+- **Single-instance and shared-proxy rate limiting**: Auth throttling (`express-rate-limit`) uses an in-memory store local to the backend process, and Express `trust proxy` is not enabled (`false`). Behind Vercel and Railway reverse proxies, IP-based limiters (`registerIpLimiter` and `loginIpLimiter`) key on the upstream proxy peer IP rather than individual client IPs.
+- **Exact origin matching**: `CORS_ORIGIN` accepts exact comma-separated `http`/`https` origins (no wildcards), so per-branch preview URLs fail origin validation unless explicitly listed.
 - **Unpaginated trend chart queries**: Reading History uses server-side pagination (`page` / `limit`), while Overview and Reports trend charts still call unpaginated `GET /api/readings` so multi-day charts plot the full period rather than one history page.
+- **Responsive layout**: Core workflows work across desktop and mobile viewports, though narrow-viewport spacing, table density, and chart sizing have room for further refinement.
+- **Trailing-slash `/api/` edge path**: On Vercel, `/api` and `/api/<unknown>` proxy to Railway and return JSON `404` responses, whereas bare `/api/` with a trailing slash hits Vercel's `NOT_FOUND` text handler (no frontend route calls `/api/`).
 - **Browser vs. `curl` with `Secure` cookies over `http://localhost`**: In full-stack Docker Compose (`NODE_ENV=production`), `sweety_session` sets `Secure`. Modern browsers treat `http://localhost` as a trustworthy origin and retain the cookie, while plain HTTP clients like `curl` omit `Secure` cookies unless routed through HTTPS.
 
 ### Potential Future Improvements
 
 - Add configurable user timezone support or exact reading timestamps.
-- Back rate limiting with a shared store (e.g., Redis) for multi-instance deployments.
-- Add optional live deployment configuration and a demonstration recording.
+- Configure Express `trust proxy` appropriately and back rate limiting with a shared store (e.g., Redis) for multi-instance or proxied deployments.
+- Add an authenticated account-deletion endpoint and refine responsive layout polish on small screens.
